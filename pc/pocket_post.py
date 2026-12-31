@@ -774,7 +774,12 @@ def install_from_sd(path, replace=False):
 
 @tool("Start an installed game or app. Pocket Post closes when it does, so nothing else works until the person opens it again. Meanwhile the game_ tools work in games with see_and_play turned on, and in test builds with the helper library; close_game brings Pocket Post back.", {"title": S(TID)}, ["title"], changes=True)
 def launch_title(title):
-    call("POST", "/launch", {"id": title_id(title)})
+    try:
+        call("POST", "/launch", {"id": title_id(title)})
+    except Dropped:         # up to 0.3.2 it could close before we had the whole answer
+        time.sleep(3)
+        if is_pocketpost(load().get("address", "")):
+            raise
     return "Starting it now. Pocket Post has closed; wait_for_3ds says when it's back."
 
 
@@ -1363,7 +1368,10 @@ def game_press(steps):
 
 @tool("Close the running game and go back to Pocket Post. Anything the person hasn't saved in it is lost, so ask first if they have been playing. Needs the helper library in the game, or see_and_play turned on for it.", changes=True)
 def close_game():
-    in_game("POST", "/close")
+    try:
+        in_game("POST", "/close")
+    except Dropped:
+        pass                    # an older plugin can close before we have the whole answer; what counts is what opens next
     SESSIONS.clear()
     if not wait_for(POST, 45):
         raise Problem("The game was told to close, but Pocket Post hasn't opened. The game may be stuck, or not call pp_stop. Open Pocket Post by hand.")

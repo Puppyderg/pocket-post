@@ -422,6 +422,8 @@ static bool read_request(Req *r)
     return true;
 }
 
+static bool s_closing;          // told to close: only once the PC has our whole answer
+
 static void serve(Req *r)
 {
     if (!read_request(r)) return;
@@ -433,12 +435,12 @@ static void serve(Req *r)
 #ifdef PP_PLUGIN
     else if (get && !strcmp(p, "/perf")) json(r, 200, "{\"frames\":%lu,\"since_frame_ms\":0,\"playing\":%s}", (unsigned long)s_frames, s_step < s_nsteps ? "true" : "false");
     else if (post && !strcmp(p, "/play")) do_play(r);
-    else if (post && !strcmp(p, "/close")) { json(r, 200, "{\"ok\":true}"); s_close = true; }
+    else if (post && !strcmp(p, "/close")) { json(r, 200, "{\"ok\":true}"); s_closing = true; }
     else json(r, 404, "{\"error\":\"The plugin inside this game can't do that. It shows the screens, presses buttons and closes the game.\"}");
 #else
     else if (get && !strcmp(p, "/perf")) do_perf(r);
     else if (post && !strcmp(p, "/play")) do_play(r);
-    else if (post && !strcmp(p, "/close")) { json(r, 200, "{\"ok\":true}"); s_back = true; s_close = true; }
+    else if (post && !strcmp(p, "/close")) { json(r, 200, "{\"ok\":true}"); s_closing = true; }
     else json(r, 404, "{\"error\":\"%s is open on the 3DS, not Pocket Post. close_game goes back.\"}", s_name);
 #endif
 }
@@ -510,6 +512,12 @@ static void net_main(void *x)
             memset(&r, 0, sizeof r); r.fd = fd; no_waiting(fd);
             if (home_network(from.sin_addr.s_addr)) serve(&r);
             hang_up(fd);
+            if (s_closing) {
+#ifndef PP_PLUGIN
+                s_back = true;
+#endif
+                s_close = true;
+            }
         }
     }
     save_log();
@@ -559,7 +567,7 @@ bool pp_start(const char *name)
     snprintf(s_logfile, sizeof s_logfile, LOGS "/%016llx" PP_LOG_END ".txt", (unsigned long long)s_title);
     snprintf(old, sizeof old, LOGS "/%016llx" PP_LOG_END "-before.txt", (unsigned long long)s_title);
     remove(old); rename(s_logfile, old);
-    s_logged = s_saved = s_count = s_frames = 0; s_last = 0; s_quit = s_close = false; s_nsteps = s_step = 0; s_shoot = 0; s_on = true;
+    s_logged = s_saved = s_count = s_frames = 0; s_last = 0; s_quit = s_close = s_closing = false; s_nsteps = s_step = 0; s_shoot = 0; s_on = true;
     s32 prio = 0x30; svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
     s_thread = threadCreate(net_main, NULL, 32 * 1024, prio > 0x19 ? prio - 1 : prio, -2, false);      // just above the game: it sleeps nearly all the time
     if (!s_thread) { s_on = false; if (s_own_soc) { socExit(); free(s_soc); s_soc = NULL; } return false; }

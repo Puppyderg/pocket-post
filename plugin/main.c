@@ -196,7 +196,7 @@ static Result prepare_stick(Patch *p, Prog *g)
     if (up == 0x400 || up > w) return -33;
     u32 at = g->text / 4 - 6, rest[6] = { branch(0xEA000000, at, call), 0xE12FFF1E, 0, wait[1], 0xE12FFF1E, 0 };
     if (!(free_ = spare_words(g, 6, rest))) return -34;
-    u_stick[0] = g->start + call * 4; u_stick[1] = 0;
+    u_stick[0] = g->start + call * 4; u_stick[1] = 0x80800081;       // in the middle, nothing held
     return divert(g, p, free_, in, 0xEB000000, rest[0], rest[1], hook_stick) && divert(g, p, free_ + 3, w + 1, 0xEB000000, rest[3], rest[4], hook_wait) ? 0 : -35;
 }
 
@@ -221,7 +221,12 @@ static void put_back(void)
 {
     bool any = s_buttons.on || s_stick.on;
     for (Patch *p = &s_buttons; p; p = p == &s_buttons ? &s_stick : NULL) {
-        for (int i = p->n; p->on && i--; ) *p->at[i] = p->was[i];
+        for (int i = p->n; p->on && i--; ) {
+            *p->at[i] = p->was[i];
+            // The C-Stick reads as fully down when it is asked without having moved. So ir goes back to waiting for it first,
+            // with "in the middle" as the last thing it heard, and only then reads the real one again.
+            if (p == &s_stick && i == 2) { flush_all(); svcSleepThread(40000000LL); }
+        }
         p->on = false;
     }
     if (any) { flush_all(); svcSleepThread(50000000LL); }               // until neither can still be in our code

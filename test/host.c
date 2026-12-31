@@ -114,7 +114,7 @@ static void scene(const char *n)
     if (!strcmp(n, "oops")) g.sad_at = t - 1500;
     if (!strcmp(n, "mail")) { g.message_at = t - 900; strcpy(g.message, "The new build is on your console! Try the walk by the pond and tell me if it still stutters. Have fun, and don't forget to drink some water today."); }
     if (!strncmp(n, "games", 5)) {
-        static const char *const names[] = { "3D Classics: Kid Icarus", "A game with quite a long name that has to be squeezed", "Garden Party", "Moss & Stone", "Pocket Racer", "Tiny Harbour", "Wanderisle", "Zebra" };
+        static const char *const names[] = { "Acorn Rally", "A game with a longish name", "Garden Party", "Moss & Stone", "Pocket Racer", "Tiny Harbour", "Wanderisle", "Zebra" };
         g.games_open = g.games_ready = true; g.ngames = 8; g.pick = 2; g.loader = strcmp(n, "games-off") != 0;
         for (int i = 0; i < 8; i++) { g.games[i].id = i + 1; strcpy(g.games[i].name, names[i]); g.games[i].seen = i == 0 || i == 2 ? SEEN_ON : i == 3 ? SEEN_OTHER : SEEN_OFF; }
     }

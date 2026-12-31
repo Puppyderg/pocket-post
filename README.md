@@ -1,10 +1,18 @@
+![Pocket Post, a red panda post office for your 3DS](art/release/banner.gif)
+
 # Pocket Post
 
-A red panda post office for your 3DS. It lets [Claude](https://claude.ai), or you, work with a homebrew-enabled console over Wi-Fi: copy files, install and launch your own builds, back up saves and read crash dumps.
+A red panda post office for your 3DS. It lets [Claude](https://claude.ai), or you, work with a homebrew-enabled console over Wi-Fi: copy files, install and launch your own builds, back up saves, read crash dumps, and see and play a running game.
+
+[Download](https://github.com/Puppyderg/pocket-post/releases) · [What's new](CHANGELOG.md) · [Set it up](#set-it-up)
+
+![Claude walking around in Wanderisle, a homebrew game, on a real 3DS](art/release/see-and-play.gif)
+
+*New in 0.4.0: Claude looking around in Wanderisle, a homebrew game, on a real New 3DS.*
 
 ![Pairing, then installing a build](web-demo/demo.gif)
 
-This is a recording of the demo in `web-demo/index.html`. Download that file and open it in a browser to try it. The demo is scripted and sped up, and never connects to a console.
+The second picture is a recording of the demo in `web-demo/index.html`. Download that file and open it in a browser to try it. The demo is scripted and sped up, and never connects to a console.
 
 **This is a beta.** It has only been run on one New 3DS. Back up your SD card before you use it. Restoring extra data, 3DS game card saves, game patches, the SD card copy and the debugger have only been tested on a PC so far.
 
@@ -83,7 +91,7 @@ In Git Bash, set `MSYS_NO_PATHCONV=1` first, or it rewrites paths that start wit
 
 ## Good to know
 
-- It only works while it's open on the screen. Launching a title closes it, so you have to reopen it afterwards, unless the title has *see and play* turned on or is a test build with the helper library.
+- It only works while it's open on the screen. Launching a title closes it, so you have to reopen it afterwards. Claude can bring it back if the title has *see and play* turned on or is a test build with the helper library.
 - *See and play* is new. It has been tried in one homebrew game and one small commercial game, on a New 3DS only. Leave it off for games you play online, and save before you let Claude close a game.
 - It needs Luma3DS 13 or so with its plugin loader turned on: hold L, press Down and SELECT, and look for *Plugin Loader*. Each switch adds or removes one file, `/luma/plugins/<title id>/PocketPost.3gx`. The game and its save are never changed. Luma loads one plugin per game, so a game that already has another is left alone.
 - B stops a transfer. L + Y forgets every paired PC (hold L to see the hint).

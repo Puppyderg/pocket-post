@@ -1,0 +1,47 @@
+# Changelog
+
+Newest first. Every version so far is a beta, tested on one New 3DS.
+
+## 0.4.0
+
+**See and play.** Claude can now look at a running game and play it, not just install it.
+
+- **See both screens** of a running game, as pictures on your PC.
+- **Use every control:** buttons, HOME, D-Pad, Circle Pad, C-Stick, ZL, ZR and the touch screen.
+- **Close the game** from the PC and land back in Pocket Post.
+- **A switch for each game.** Press Y in Pocket Post for the new Games screen, or ask Claude. Everything is off until you turn it on.
+- Games that already have someone else's Luma plugin are left alone.
+
+Also new:
+
+- Fewer hints along the bottom screen. Hold L to see how to forget paired PCs.
+- Starting or closing a game no longer cuts off the answer to the PC.
+- The helper library can press the C-Stick too.
+
+## 0.3.2
+
+- Says plainly when a game has no save, instead of showing an error number.
+
+## 0.3.1
+
+- Copies Game Boy Advance Virtual Console saves off the console. It can't put them back yet.
+- Sends files at about 1 MB/s, up from 0.2 to 0.5 MB/s.
+- Steadier automatic test runs.
+
+## 0.3.0
+
+- Updates itself over Wi-Fi.
+- A helper library for your own games: live log, speed, pictures, button presses and automatic tests.
+- Backs up 3DS game card saves and the extra data some games keep outside their save.
+- Copies the SD card to your PC, then only what changed.
+
+## 0.2.x, after the first beta
+
+- Fixed the flickering speech bubble and dropped connections.
+- Keeps dated copies of every save on your PC.
+- Reports what is filling the SD card, and copies new screenshots as PNGs.
+- Names the function and line in your own build's crash dumps.
+
+## 0.2.0
+
+The first public beta: files, installs, saves, crash dumps and screenshots, delivered by a red panda.

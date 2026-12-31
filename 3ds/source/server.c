@@ -119,6 +119,8 @@ static const char *base(const char *p) { const char *s = strrchr(p, '/'); return
 
 // ---------------------------------------------------------------- sockets
 
+static uint64_t s_launch;        // starts once the PC has our whole answer, because starting it closes us
+
 static bool wait_fd(int fd, int ev, int ms)
 {
     struct pollfd p = { .fd = fd, .events = ev };
@@ -775,7 +777,7 @@ static void do_update(Req *r)
     g.cancel = false; job_end(!why);
     if (why) { fail(r, 500, "%s (error %08lX) This version is unchanged.", why, (unsigned long)(uint32_t)err); return; }
     reply(r, 200, "{\"ok\":true}", 11);
-    pl_lock(); g.launch = UPDATER_ID; pl_unlock();
+    s_launch = UPDATER_ID;
 }
 
 // Receives and throws away, to tell slow Wi-Fi from a slow card.
@@ -1129,7 +1131,7 @@ static void do_launch(Req *r)
     char note_[PATH_MAX_]; snprintf(note_, sizeof note_, "%s" APP_DIR "/launched.txt", pl_root());     // test builds with the helper library come back here when they close
     FILE *f = fopen(note_, "w"); if (f) { fprintf(f, "%016llx", (unsigned long long)t); fclose(f); }
     reply(r, 200, "{\"ok\":true}", 11);
-    pl_lock(); g.launch = t; pl_unlock();
+    s_launch = t;
 }
 
 // ---------------------------------------------------------------- the loop
@@ -1240,6 +1242,7 @@ void server_run(void)
             memset(&r, 0, sizeof r); r.fd = fd; g.cancel = false; no_waiting(fd);
             if (home_network(from.sin_addr.s_addr)) serve(&r);
             hang_up(fd);
+            if (s_launch) { pl_lock(); g.launch = s_launch; pl_unlock(); s_launch = 0; }
         }
     }
     if (tcp >= 0) closesock(tcp);
