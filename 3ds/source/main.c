@@ -208,7 +208,7 @@ SaveState pl_save_open(SaveKind kind, uint64_t id, char root[64])
     strcpy(root, "save:"); pl_save_code = r;
     if (R_SUCCEEDED(r)) return SAVE_OK;
     int d = R_DESCRIPTION(r);
-    return (d >= 100 && d < 180) || d == 340 ? SAVE_NONE : SAVE_ERROR;      // not found, or never set up by the game
+    return (d >= 100 && d < 180) || d == 340 || d == 341 ? SAVE_NONE : SAVE_ERROR;      // not found, or never set up by the game (341 was checked against games never saved in)
 }
 
 bool pl_save_close(SaveKind kind, uint64_t id, bool keep)

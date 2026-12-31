@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define APP_VERSION "0.3.1"
+#define APP_VERSION "0.3.2"
 #ifndef APP_PORT
 #define APP_PORT 4950
 #endif

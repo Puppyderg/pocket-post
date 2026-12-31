@@ -6,7 +6,7 @@ A red panda post office for your 3DS. It lets [Claude](https://claude.ai), or yo
 
 This is a recording of the demo in `web-demo/index.html`. Download that file and open it in a browser to try it. The demo is scripted and sped up, and never connects to a console.
 
-**This is a beta.** It has only been run on one New 3DS. Back up your SD card before you use it.
+**This is a beta.** It has only been run on one New 3DS. Back up your SD card before you use it. Restoring extra data, 3DS game card saves, game patches, the SD card copy and the debugger have only been tested on a PC so far.
 
 ## Before you start
 
