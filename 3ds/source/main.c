@@ -97,7 +97,7 @@ int pl_loader(void)
 {
     Handle h; if (R_FAILED(svcConnectToPort(&h, "plg:ldr"))) return -1;
     u32 *c = getThreadCommandBuffer(); c[0] = IPC_MakeHeader(2, 0, 0);
-    Result r = svcSendSyncRequest(h); int on = R_FAILED(r) || R_FAILED(c[1]) ? -1 : (c[2] & 0xFF) != 0;
+    Result r = svcSendSyncRequest(h); int on = R_FAILED(r) || R_FAILED((Result)c[1]) ? -1 : (c[2] & 0xFF) != 0;
     svcCloseHandle(h); return on;
 }
 
@@ -307,6 +307,7 @@ static void keys(void)
     hidScanInput();
     u32 k = hidKeysDown(), held = hidKeysHeld(); touchPosition t = {0};
     if (k & KEY_TOUCH) hidTouchRead(&t);
+    g.more = held & KEY_L;
     bool asking = g.ask == ASK_WAITING, row = t.py >= 84 && t.py < 114;
     if (asking) {
         bool yes = (k & KEY_A) || (row && t.px >= 24 && t.px < 154), no = (k & KEY_B) || (row && t.px >= 166 && t.px < 296);

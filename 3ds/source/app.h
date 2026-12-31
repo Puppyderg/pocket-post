@@ -46,6 +46,7 @@ typedef struct {
     uint64_t message_at;
 
     bool want_new_code, want_forget;
+    bool more;                  // L is held, so the bottom line shows what it adds
 
     // The Games screen. The network thread fills the list and does the switching.
     bool games_open, games_ready, want_games;

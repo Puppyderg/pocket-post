@@ -222,10 +222,10 @@ void ui_bottom(uint64_t now)
 
     if (g.job != JOB_NONE) gfx_text("B  Stop", 160, 215, .5f, 0xD8CBEFFF, AL_CENTER, 0);
     else if (g.ask == ASK_NONE && g.message[0]) gfx_text("A  Thanks, little panda!", 160, 215, .5f, 0xD8CBEFFF, AL_CENTER, 0);
+    else if (g.ask == ASK_NONE && g.more) gfx_text("Y  Forget every paired PC", 160, 215, .5f, 0xFFD0C8FF, AL_CENTER, 0);
     else if (g.ask == ASK_NONE) {
         gfx_text("START  Close", 10, 215, .46f, 0xD8CBEFFF, AL_LEFT, 0);
-        gfx_text("X  New code", 122, 215, .46f, 0xD8CBEFFF, AL_CENTER, 0);
-        gfx_text("Y  Games", 198, 215, .46f, 0xD8CBEFFF, AL_CENTER, 0);
-        gfx_text("L+Y  Forget PCs", 312, 215, .46f, 0xD8CBEFFF, AL_RIGHT, 0);
+        gfx_text("X  New code", 172, 215, .46f, 0xD8CBEFFF, AL_CENTER, 0);
+        gfx_text("Y  Games", 310, 215, .46f, 0xD8CBEFFF, AL_RIGHT, 0);
     }
 }
