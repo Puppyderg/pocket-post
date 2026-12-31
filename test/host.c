@@ -2,6 +2,8 @@
 //   host serve <folder>     the server; <folder>/sd is the SD card, <folder>/titles and /saves the installed titles
 //   host unit               path, title and CIA rules
 //   host ui <scene> <ms>    draws both screens as ImageMagick commands
+#include <stdlib.h>
+int test_port(void) { const char *p = getenv("POCKETPOST_PORT"); return p ? atoi(p) : 4950; }     // so both halves of the tests can run at once
 #include "../3ds/source/app.h"
 #include <winsock2.h>
 #include <windows.h>
@@ -59,17 +61,28 @@ int32_t pl_uninstall(uint64_t id) { char q[500]; snprintf(q, sizeof q, "%s/title
 // Changes only stick when kept, as on the console: work happens on a copy.
 static char s_save[460];
 int32_t pl_save_code;
-SaveState pl_save_open(uint64_t id, char root[64])
+int32_t pl_install_updater(void) { if (flag("refuse")) return (int32_t)0xD8E083FC; char p[460]; snprintf(p, sizeof p, "%s/titles/%016llx", s_dir, UPDATER_ID); FILE *f = fopen(p, "w"); if (f) fclose(f); return f ? 0 : -1; }
+int pl_card(Title *t) { memset(t, 0, sizeof *t); t->id = 0x0004000000CA4D00ULL; strcpy(t->name, "Card Game"); return flag("card-ds") ? 2 : flag("card") ? 1 : 0; }
+int32_t pl_gba_save(uint64_t id, const char *to, uint64_t *n)
 {
-    char c[1200]; snprintf(s_save, sizeof s_save, "saves/%016llx", (unsigned long long)id);
+    char q[500]; snprintf(q, sizeof q, "gba/%016llx", (unsigned long long)id); if (!flag(q)) return (int32_t)0xC8804478;
+    FILE *f = fopen(to, "wb"); if (!f) return -1; *n = 512; for (int i = 0; i < 512; i++) fputc(i, f); return fclose(f);
+}
+static bool s_extra;
+bool pl_make_sized(const char *path, uint64_t size) { struct stat st; if (!s_extra || !stat(path, &st)) return false; FILE *f = fopen(path, "wb"); if (!f) return false; while (size--) fputc(0, f); return !fclose(f); }
+static const char *where(SaveKind k) { return k == FROM_CARD ? "cards" : k == FROM_EXTRA ? "extra" : "saves"; }
+SaveState pl_save_open(SaveKind kind, uint64_t id, char root[64])
+{
+    s_extra = kind == FROM_EXTRA;
+    char c[1200]; snprintf(s_save, sizeof s_save, "%s/%016llx", where(kind), (unsigned long long)id);
     if (flag("saves-broken")) return SAVE_ERROR;
     if (!flag(s_save)) return SAVE_NONE;
-    snprintf(c, sizeof c, "rmdir /s /q mount 2>nul & xcopy /e /i /q \"%s\\saves\\%016llx\" mount >nul", s_dir, (unsigned long long)id); system(c);
+    snprintf(c, sizeof c, "rmdir /s /q mount 2>nul & xcopy /e /i /q \"%s\\%s\\%016llx\" mount >nul", s_dir, where(kind), (unsigned long long)id); system(c);
     strcpy(root, "mount"); return SAVE_OK;
 }
-bool pl_save_close(uint64_t id, bool keep)
+bool pl_save_close(SaveKind kind, uint64_t id, bool keep)
 {
-    char c[1600]; if (keep) { snprintf(c, sizeof c, "rmdir /s /q \"%s\\saves\\%016llx\" & xcopy /e /i /q mount \"%s\\saves\\%016llx\" >nul", s_dir, (unsigned long long)id, s_dir, (unsigned long long)id); system(c); }
+    char c[1600]; if (keep) { snprintf(c, sizeof c, "rmdir /s /q \"%s\\%s\\%016llx\" & xcopy /e /i /q mount \"%s\\%s\\%016llx\" >nul", s_dir, where(kind), (unsigned long long)id, s_dir, where(kind), (unsigned long long)id); system(c); }
     system("rmdir /s /q mount"); return true;
 }
 
@@ -145,7 +158,7 @@ static unsigned __stdcall presses(void *x)      // plays the person: answers pai
         if (strcmp(last, g.code)) { strcpy(last, g.code); snprintf(p, sizeof p, "%s/code.txt", s_dir); FILE *f = fopen(p, "w"); if (f) { fputs(last, f); fclose(f); } }
         if (g.ask == ASK_WAITING) g.ask = flag("say-no") ? ASK_NO : ASK_YES;
         if (flag("press-b") && g.job != JOB_NONE && g.job_done > 0) g.cancel = true;
-        if (g.launch) { snprintf(p, sizeof p, "%s/launched.txt", s_dir); FILE *f = fopen(p, "w"); if (f) { fprintf(f, "%016llx", (unsigned long long)g.launch); fclose(f); } g.launch = 0; }
+        if (g.launch) { snprintf(p, sizeof p, "%s/launched.txt", s_dir); FILE *f = fopen(p, "w"); if (f) { fprintf(f, "%016llx", (unsigned long long)g.launch); fclose(f); } if (flag("swap")) { Sleep(150); g.quit = true; return 0; } g.launch = 0; }
         if (flag("quit")) { g.quit = true; return 0; }
     }
 }

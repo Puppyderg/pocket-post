@@ -1,5 +1,5 @@
 """Runs the PC connector against the 3DS app's real server code (host.exe) on a pretend SD card.
-usage: python test_all.py <host.exe>          (uses port 4950 on this PC only)"""
+usage: python test_all.py <host.exe> [T or Library]     (uses port 4950 on this PC only, or POCKETPOST_PORT)"""
 import io, atexit
 import json
 import os
@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -59,7 +60,7 @@ class T(unittest.TestCase):
         (SD / "boot.firm").write_bytes(b"firm")
         (SD / "luma/config.ini").write_text("keep")
         cls.p = start()
-        pp.locate = lambda cfg=None: "127.0.0.1"
+        pp.locate = lambda cfg=None, app=pp.POST: "127.0.0.1" if app == pp.POST else None
         cls.pair()
 
     @classmethod
@@ -72,7 +73,7 @@ class T(unittest.TestCase):
         mark("quit"); cls.p.wait(10); shutil.rmtree(BOX)
 
     def tearDown(self):
-        for n in ("refuse", "no-overwrite", "no-threads", "full", "saves-broken", "press-b", "say-no"):
+        for n in ("refuse", "no-overwrite", "no-threads", "full", "saves-broken", "press-b", "say-no", "card", "card-ds"):
             mark(n, False)
 
     def no(self, words, fn, *a, **k):
@@ -131,7 +132,7 @@ class T(unittest.TestCase):
         self.assertEqual({k: cfg[k] for k in ("id", "key")}, {k: pp.load()[k] for k in ("id", "key")}); pp.status()
 
     def raw(self, text):
-        with socket.create_connection(("127.0.0.1", 4950), 5) as s:
+        with socket.create_connection(("127.0.0.1", pp.PORT), 5) as s:
             s.settimeout(8); s.sendall(text); out = b""
             while True:
                 try: b = s.recv(4096)
@@ -442,6 +443,59 @@ class T(unittest.TestCase):
         self.assertEqual([p.name for p in out.iterdir() if p.suffix != ".png"], [])
         (SD / "luma/screenshots/sync_bad.bmp").unlink()
 
+    # ---- 0.3.0
+    def test_extra_data(self):
+        t = f"{GAME:016x}"; (DEV / "titles" / t).touch(); d = DEV / "extra" / t; (d / "user").mkdir(parents=True); (d / "user/ghosts.bin").write_bytes(b"one")
+        out = pp.backup_save(t, "extra"); self.assertIn("-extra", out); where = out.split(" to ")[1]
+        (d / "user/ghosts.bin").write_bytes(b"later, longer"); self.no("other kind", pp.restore_save, t, where)
+        self.assertIn("Restored 1", pp.restore_save(t, where, "extra")); self.assertEqual((d / "user/ghosts.bin").read_bytes(), b"one")
+        shutil.rmtree(d); self.no("outside its save", pp.backup_save, t, "extra"); self.no("kind is", pp.backup_save, t, "junk")
+
+    def test_card(self):
+        self.no("no game card", pp.backup_save, kind="card"); self.assertIn("no game card", pp.game_card())
+        mark("card-ds"); self.assertIn("DS game", pp.game_card()); self.no("DS game", pp.backup_save, kind="card"); mark("card-ds", False)
+        mark("card"); self.assertIn("Card Game", pp.game_card()); d = DEV / "cards/0004000000ca4d00"; d.mkdir(parents=True); (d / "main").write_bytes(b"cart")
+        where = pp.backup_save(kind="card").split(" to ")[1]; (d / "main").write_bytes(b"changed")
+        self.no("isn't that title", pp.restore_save, f"{GAME:016x}", where, "card")
+        pp.restore_save("0004000000ca4d00", where, "card"); self.assertEqual((d / "main").read_bytes(), b"cart")
+
+    def test_gba_save(self):
+        t = "000400000f7ff900"; (DEV / "titles" / t).touch(); mark("saves-broken"); self.no("C8804478", pp.backup_save, t)
+        (DEV / "gba").mkdir(exist_ok=True); (DEV / "gba" / t).touch(); out = pp.backup_save(t); self.assertIn("raw", out); where = out.split(" to ")[1].split(". This")[0]
+        self.assertEqual((SD / where[1:] / "gba-save.bin").stat().st_size, 512); self.no("not put back", pp.restore_save, t, where)
+        self.no("can't put Game Boy", pp.uninstall_title, t); self.assertTrue((DEV / "titles" / t).exists())
+        self.assertEqual(len(list((SD / "3ds/PocketPost-saves" / t).iterdir())), 3)
+
+    def test_update_refusals(self):
+        self.no("not Pocket Post", pp.update_pocket_post, self.file("no.cia", cia())); mark("refuse")
+        self.no("unchanged", pp.update_pocket_post, self.file("up.cia", cia(0x000400000F3C3000)))
+        self.assertFalse((SD / "3ds/PocketPost/update.cia").exists()); self.no("protected", pp.upload_file, self.file("x", b"x"), "/3ds/PocketPost/update.cia")
+
+    def test_older_console_is_not_misled(self):
+        was = pp.call; pp.call = lambda m, p, *a, **k: {"version": "0.2.3"} if p == "/status" else self.fail("asked anyway")
+        try:
+            self.no("0.3.0", pp.backup_save, f"{GAME:016x}", "extra"); self.no("FBI", pp.update_pocket_post, self.file("o.cia", b"x")); self.no("0.3.0", pp.game_card)
+        finally: pp.call = was
+
+    def test_speed(self):
+        self.assertIn("MB/s", pp.wifi_speed())
+
+    def test_sd_backup(self):
+        d = SD / "bk"; (d / "in").mkdir(parents=True); (d / "a.txt").write_bytes(b"1"); (d / "in/con.txt").write_bytes(b"22"); (d / "empty").write_bytes(b"")
+        self.assertIn("Copied 3", pp.backup_sd_card(folder="/bk")); out = BOX / "got/SD card/bk"
+        self.assertEqual((out / "in/_con.txt").read_bytes(), b"22"); self.assertIn("Copied 0", pp.backup_sd_card(folder="/bk"))
+        (d / "a.txt").write_bytes(b"new"); self.assertIn("Copied 1", pp.backup_sd_card(folder="/bk")); self.assertEqual((out / "a.txt").read_bytes(), b"new")
+        self.assertEqual([p.read_bytes() for p in (BOX / "got/SD card older versions").rglob("a.txt")], [b"1"])
+        whole = pp.backup_sd_card(); self.assertIn("up to date", whole); self.assertFalse((BOX / "got/SD card/3ds/PocketPost").exists()); self.assertFalse((BOX / "got/SD card/Nintendo 3DS").exists())
+        shutil.rmtree(d)
+
+    def test_steps_and_debug_script(self):
+        self.assertEqual(pp.read_step("A")[0][:2], (4, 1)); self.assertEqual(pp.read_step("hold L+right 9")[0][:2], (9, 528)); self.assertEqual(pp.read_step("circle -150 20 5"), [(5, 0, -150, 20, 0, 0)])
+        for bad in ("jump", "hold A", "touch 400 1", "wait 0", "circle 999 0 5", "wait x", "hold Q 5"): self.no("don't understand", pp.read_step, bad)
+        s = pp.debug_script("C:\\a b\\g.elf", ["main", "game.c:12"], ["p->x[2]"], "1.2.3.4"); self.assertIn('file "C:/a b/g.elf"', s); self.assertIn("break game.c:12", s)
+        for bad in ("$_shell(1)", "system(x)", "a\nshell dir", "(*f)(1)", "a;b", "a[0](1)"): self.no("plain variables", pp.debug_script, "g", [], [bad], "h")
+        for bad in ("main\nshell x", "a b", "-x"): self.no("isn't a function", pp.debug_script, "g", [bad], [], "h")
+
     def test_message(self):
         pp.send_message("Hi! 100% cute & cosy"); self.no("1 to 160", pp.send_message, "é" * 100)
 
@@ -455,8 +509,73 @@ class T(unittest.TestCase):
         self.assertTrue(r[3]["result"]["isError"]); self.assertIn("true or false", r[3]["result"]["content"][0]["text"]); self.assertIn("error", r[4]); self.assertTrue(r[5]["result"]["isError"])
 
     def test_discovery(self):
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3); s.sendto(b"POCKETPOST?", ("127.0.0.1", 4950))
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3); s.sendto(b"POCKETPOST?", ("127.0.0.1", pp.PORT))
         self.assertEqual(s.recvfrom(64)[0], b"POCKETPOST!"); s.close()
+
+
+class Library(unittest.TestCase):
+    """The helper library's real code in a pretend game, taking turns with the pretend console as on a real 3DS."""
+    TID = "000400000f3c3200"
+
+    @classmethod
+    def setUpClass(cls):
+        global DEV
+        cls.box = Path(tempfile.mkdtemp(prefix="pocketpost-lib-")); cls.dev = cls.box / "c"; cls.on = True; cls.ran = []
+        for d in ("sd/luma/dumps/arm11", "titles", "saves"): (cls.dev / d).mkdir(parents=True)
+        (cls.dev / "swap").touch(); (cls.dev / "titles" / cls.TID).touch(); pp.SESSIONS.clear(); pp.CONFIG = cls.box / "pair.json"; pp.DOWNLOADS = cls.box / "got"
+        pp.locate = lambda cfg=None, app=pp.POST: "127.0.0.1" if pp.is_pocketpost("127.0.0.1", app) else None
+        cls.t = threading.Thread(target=cls.console, daemon=True); cls.t.start()
+        assert pp.wait_for(pp.POST, 10); time.sleep(.1); pp.pair_3ds((cls.dev / "code.txt").read_text(), "127.0.0.1")
+
+    @classmethod
+    def console(cls):
+        while cls.on:
+            (cls.dev / "launched.txt").unlink(missing_ok=True)
+            cls.p = subprocess.Popen([HOST, "serve", str(cls.dev)], cwd=cls.box); atexit.register(cls.p.kill); cls.p.wait()
+            if not cls.on: return
+            what = (cls.dev / "launched.txt").read_text() if (cls.dev / "launched.txt").exists() else ""; cls.ran.append(what)
+            if what == cls.TID: subprocess.run([str(Path(HOST).with_name("host_game.exe")), what], cwd=cls.dev, timeout=100)
+            elif what == "000400000f3c3100": (cls.dev / "titles" / what).unlink(); cls.new = (cls.dev / "sd/3ds/PocketPost/update.cia").read_bytes(); (cls.dev / "sd/3ds/PocketPost/update.cia").unlink()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.on = False; (cls.dev / "quit").touch(); cls.t.join(15); shutil.rmtree(cls.box, ignore_errors=True)
+
+    def no(self, words, fn, *a, **k):
+        with self.assertRaises(pp.Problem) as e: fn(*a, **k)
+        self.assertIn(words, str(e.exception))
+
+    def test_a_whole_test_run(self):
+        f = self.box / "g.cia"; f.write_bytes(cia(int(self.TID, 16))); steps = ["wait 5", "A", "picture first", "hold RIGHT 30", "touch 100 120", "expect touched 100 120", "picture moved"]
+        t = pp.test_game("walk", steps, local_path=str(f)); self.assertIn("PASSED", t); self.assertEqual(t.count("SAVED"), 4); self.assertIn("frames a second", t); self.assertIn("colour 1", t); self.assertIn("speed = 2", t)
+        t = pp.test_game("walk", steps, title=self.TID); self.assertIn("PASSED", t); self.assertEqual(t.count("0.00%"), 4)
+        t = pp.test_game("walk", steps[:3] + ["hold LEFT 60"] + steps[6:] + ["expect nonsense"], title=self.TID); self.assertIn("FAILED", t); self.assertIn("FAIL  moved-top", t); self.assertIn("FAIL  the log says 'nonsense'", t)
+        self.assertTrue((self.box / "got/tests/walk/moved-top.changes.png").exists()); self.assertIn("The last run's log", pp.game_log()); self.assertIn("colour 1", pp.game_log(title=self.TID))
+
+    def test_by_hand(self):
+        self.no("No test build", pp.game_performance); pp.launch_title(self.TID); pp.SESSIONS.clear(); self.assertTrue(pp.wait_for(pp.GAME, 10))
+        w, h, rows = pp.picture("top"); self.assertEqual((w, h, len(rows), len(rows[0])), (400, 240, 240, 1200)); self.assertEqual(rows[100][200*3:200*3+3], bytes((200, 40, 10))); self.assertEqual(rows[0][:3], bytes((1, 2, 3)))
+        w, h, rows = pp.picture("bottom"); self.assertEqual((w, h), (320, 240)); self.assertEqual(rows[5][30:33], bytes((255, 0, 0))); self.assertEqual(rows[200][30:33], bytes((0, 0, 255)))
+        pp.game_press("hold X 3"); self.assertIn("frames a second", pp.game_performance(1)); p = pp.measure(1); self.assertTrue(20 < p["avg"] * 2 and p["measured"] > 20, p)
+        self.no("isn't paired" if False else "is running", self.quick, pp.status); self.assertIn("recognise", self.unsigned()); pp.game_screenshot("bottom")
+        self.assertIn("open again", pp.close_game()); self.assertIn("Battery", pp.status()); self.no("don't understand", pp.test_game, "x", ["hop"], title=self.TID)
+
+    def quick(self, fn):
+        was, pp.PATIENCE = pp.PATIENCE, 1; pp.SESSIONS.clear()
+        try: return fn()
+        finally: pp.PATIENCE = was
+
+    def unsigned(self):
+        try: pp.request("127.0.0.1", "GET", "/log", pairing={"id": "0" * 16, "key": "00" * 32})
+        except pp.Problem as e: return str(e)
+
+    def test_stuck_game(self):
+        pp.launch_title(self.TID); pp.SESSIONS.clear(); self.assertTrue(pp.wait_for(pp.GAME, 10)); self.no("stuck", pp.play, ["hold Y 5", "wait 10"])
+        self.assertEqual(pp.picture("top")[0], 400); self.assertIn("frozen", pp.game_log()); self.dev.joinpath("unstick").touch(); self.assertIn("open again", pp.close_game()); self.dev.joinpath("unstick").unlink()
+
+    def test_update(self):
+        f = self.box / "up.cia"; f.write_bytes(cia(0x000400000F3C3000, 700_000)); self.assertIn("Pocket Post is back", pp.update_pocket_post(str(f)))
+        self.assertEqual(self.new, f.read_bytes()); self.assertIn("Battery", pp.status())
 
 
 if __name__ == "__main__":

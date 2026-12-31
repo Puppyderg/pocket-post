@@ -12,6 +12,7 @@
 
 extern const u8 mascot_t3x[], scene_t3x[];
 extern const u32 mascot_t3x_size, scene_t3x_size;
+extern const u8 updater_cia[]; extern const u32 updater_cia_size;
 
 // ---------------------------------------------------------------- platform
 
@@ -62,16 +63,15 @@ static void utf8(char *out, size_t n, const u16 *in, size_t units)
     for (char *c = out; *c; c++) if (*c == '\n' || *c == '\r') *c = ' ';
 }
 
-bool pl_title(int i, Title *t)
+static bool read_title(FS_MediaType media, uint64_t id, Title *t)
 {
     static struct { u32 magic, version; struct { u16 brief[0x40], full[0x80], publisher[0x40]; } lang[16]; u8 rest[0x36C0 - 0x2008]; } smdh;     // read whole: the console checks its hash
     _Static_assert(sizeof smdh == 0x36C0, "icon size");
     AM_TitleInfo info; Handle f; u32 got = 0;
-    if (i < 0 || (u32)i >= s_count) return false;
-    memset(t, 0, sizeof *t); t->id = s_ids[i];
-    if (R_SUCCEEDED(AM_GetTitleInfo(MEDIATYPE_SD, 1, &t->id, &info))) { t->size = info.size; t->version = info.version; }
-    AM_GetTitleProductCode(MEDIATYPE_SD, t->id, t->code); t->code[16] = 0;
-    u32 where[4] = { (u32)t->id, (u32)(t->id >> 32), MEDIATYPE_SD, 0 };
+    memset(t, 0, sizeof *t); t->id = id;
+    if (R_SUCCEEDED(AM_GetTitleInfo(media, 1, &t->id, &info))) { t->size = info.size; t->version = info.version; }
+    AM_GetTitleProductCode(media, t->id, t->code); t->code[16] = 0;
+    u32 where[4] = { (u32)t->id, (u32)(t->id >> 32), media, 0 };
     static const u32 icon[5] = { 0, 0, 2, 0x6E6F6369, 0 };     // the "icon" part of the title
     FS_Path ap = { PATH_BINARY, sizeof where, where }, fp = { PATH_BINARY, sizeof icon, icon };
     Result r = FSUSER_OpenFileDirectly(&f, ARCHIVE_SAVEDATA_AND_CONTENT, ap, fp, FS_OPEN_READ, 0);
@@ -87,6 +87,18 @@ bool pl_title(int i, Title *t)
     }
     t->name_error = r;
     return true;
+}
+
+bool pl_title(int i, Title *t) { return i >= 0 && (u32)i < s_count && read_title(MEDIATYPE_SD, s_ids[i], t); }
+
+int pl_card(Title *t)
+{
+    bool in = false; FS_CardType type; u64 id; u32 n = 0;
+    if (R_FAILED(FSUSER_CardSlotIsInserted(&in)) || !in) return 0;
+    if (R_FAILED(FSUSER_GetCardType(&type))) return -1;
+    if (type != CARD_CTR) return 2;
+    if (R_FAILED(AM_GetTitleList(&n, MEDIATYPE_GAME_CARD, 1, &id)) || !n) return -1;
+    return read_title(MEDIATYPE_GAME_CARD, id, t) ? 1 : -1;
 }
 
 bool pl_title_installed(uint64_t id)
@@ -113,22 +125,81 @@ int32_t pl_uninstall(uint64_t id)
     return R_FAILED(r) ? r : 0;
 }
 
-int32_t pl_save_code;
-SaveState pl_save_open(uint64_t id, char root[64])
+int32_t pl_install_updater(void)
 {
-    u32 where[3] = { MEDIATYPE_SD, (u32)id, (u32)(id >> 32) };
+    Result r = pl_install_begin(pl_title_installed(UPDATER_ID));
+    if (R_FAILED(r)) return r;
+    for (u32 at = 0; at < updater_cia_size && !r; at += 0x10000) r = pl_install_write(at, updater_cia + at, updater_cia_size - at < 0x10000 ? updater_cia_size - at : 0x10000);
+    if (r) { pl_install_cancel(); return r; }
+    r = pl_install_finish();
+    return R_FAILED(r) ? r : 0;
+}
+
+// Most games' extra data goes by the middle of their title id. These use another game's.
+static u32 extra_id(uint64_t id)
+{
+    switch ((u32)id) {
+    case 0x00055E00: return 0x055D;                             // Pokemon Y
+    case 0x0011C400: return 0x11C5;                             // Omega Ruby
+    case 0x00175E00: return 0x1648;                             // Moon
+    case 0x00179600: case 0x00179800: return 0x1794;            // Fire Emblem Fates
+    case 0x00179700: case 0x0017A800: return 0x1795;
+    case 0x0012DD00: case 0x0012DE00: return 0x12DC;            // Smash
+    case 0x001B5100: return 0x1B50;                             // Ultra Moon
+    }
+    return (u32)id >> 8;
+}
+
+static u32 s_extra;     // whose extra data is open
+bool pl_make_sized(const char *path, uint64_t size)
+{
+    FS_Archive a; const char *in = strchr(path, ':'); u32 where[3] = { MEDIATYPE_SD, 0, 0 }; u16 name[0x200];
+    where[1] = s_extra;
+    if (!in || R_FAILED(FSUSER_OpenArchive(&a, ARCHIVE_EXTDATA, (FS_Path){ PATH_BINARY, sizeof where, where }))) return false;
+    ssize_t n = utf8_to_utf16(name, (const u8 *)in + 1, 0x1FF);
+    Result r = -1;
+    if (n > 0 && n < 0x1FF) { name[n] = 0; r = FSUSER_CreateFile(a, (FS_Path){ PATH_UTF16, (n + 1) * 2, name }, 0, size); }
+    FSUSER_CloseArchive(a);
+    return R_SUCCEEDED(r);
+}
+
+int32_t pl_gba_save(uint64_t id, const char *to, uint64_t *size)
+{
+    u32 where[4] = { (u32)id, (u32)(id >> 32), MEDIATYPE_SD, 1 }; static const u32 part[5] = { 1, 1, 3, 0, 0 };     // 3: the GBA save
+    Handle f; u64 at = 0; u32 got = 0; static u8 b[0x4000];
+    Result r = FSUSER_OpenFileDirectly(&f, ARCHIVE_SAVEDATA_AND_CONTENT, (FS_Path){ PATH_BINARY, sizeof where, where }, (FS_Path){ PATH_BINARY, sizeof part, part }, FS_OPEN_READ, 0);
+    if (R_FAILED(r)) return r;
+    r = FSFILE_GetSize(f, size);
+    if (R_SUCCEEDED(r) && (!*size || *size > 0x200000)) r = -1;
+    FILE *out = R_SUCCEEDED(r) ? fopen(to, "wb") : NULL;
+    if (!out && R_SUCCEEDED(r)) r = -1;
+    while (R_SUCCEEDED(r) && at < *size) {
+        r = FSFILE_Read(f, &got, at, b, sizeof b);
+        if (R_SUCCEEDED(r) && (!got || fwrite(b, 1, got, out) != got)) r = -1;
+        at += got;
+    }
+    if (out && fclose(out) && R_SUCCEEDED(r)) r = -1;
+    FSFILE_Close(f);
+    return R_FAILED(r) ? r : 0;
+}
+
+int32_t pl_save_code;
+SaveState pl_save_open(SaveKind kind, uint64_t id, char root[64])
+{
+    u32 where[3] = { kind == FROM_CARD ? MEDIATYPE_GAME_CARD : MEDIATYPE_SD, (u32)id, (u32)(id >> 32) };
+    if (kind == FROM_EXTRA) { where[1] = s_extra = extra_id(id); where[2] = 0; }
     FS_Path p = { PATH_BINARY, sizeof where, where };
-    Result r = archiveMount(ARCHIVE_USER_SAVEDATA, p, "save");
+    Result r = archiveMount(kind == FROM_EXTRA ? ARCHIVE_EXTDATA : ARCHIVE_USER_SAVEDATA, p, "save");
     strcpy(root, "save:"); pl_save_code = r;
     if (R_SUCCEEDED(r)) return SAVE_OK;
     int d = R_DESCRIPTION(r);
     return (d >= 100 && d < 180) || d == 340 ? SAVE_NONE : SAVE_ERROR;      // not found, or never set up by the game
 }
 
-bool pl_save_close(uint64_t id, bool keep)
+bool pl_save_close(SaveKind kind, uint64_t id, bool keep)
 {
     bool ok = true;
-    if (keep) {
+    if (keep && kind != FROM_EXTRA) {           // extra data is written straight away
         ok = R_SUCCEEDED(archiveCommitSaveData("save"));
         // Some games refuse a restored save until this counter is cleared. Most have none, so failing is fine.
         u64 in = ((u64)SECUREVALUE_SLOT_SD << 32) | ((u32)id & 0xFFFFFF00); u8 out;
@@ -233,6 +304,8 @@ int main(void)
         net = threadCreate(net_thread, NULL, 64 * 1024, prio, 2, false);       // the New 3DS has a spare core
         if (!net) net = threadCreate(net_thread, NULL, 64 * 1024, prio + 1, -2, false);
     }
+
+    if (net && pl_title_installed(UPDATER_ID)) { pl_uninstall(UPDATER_ID); remove("sdmc:" APP_DIR "/update.cia"); }     // we are back, so its job is done
 
     bool held = false;
     while (net && aptMainLoop() && !g.quit && !g.launch) {

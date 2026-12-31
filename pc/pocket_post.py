@@ -10,6 +10,7 @@ import contextlib
 import base64
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -20,17 +21,19 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-VERSION = "0.2.3"
+VERSION = "0.3.0"
 PORT = int(os.environ.get("POCKETPOST_PORT", 4950))
 CONFIG = Path(os.environ.get("POCKETPOST_CONFIG", Path.home() / ".pocketpost.json"))
 DOWNLOADS = Path(os.environ.get("POCKETPOST_DOWNLOADS", Path(__file__).resolve().parent.parent / "from 3DS"))
 SAVES = "/3ds/PocketPost-saves"
 CHUNK = 256 * 1024
+POST, GAME = "PocketPost", "PocketPostGame"       # who can answer: the app, or a test build with the helper library in it
 
 
 class Problem(Exception):
@@ -90,6 +93,7 @@ class NoAnswer(Problem):
 
 
 SESSIONS = {}           # the console's current run, by address: saves asking before every request
+WHO = {}                # and which app that is
 
 
 @contextlib.contextmanager
@@ -111,8 +115,10 @@ def request(addr, method, path, params=None, pairing=None, body=None, size=0, si
         raise Problem("That path or text is too long for the 3DS.")
     head = f"{method} {target} HTTP/1.1\r\nHost: 3ds\r\nContent-Length: {size}\r\n"
     if pairing:
-        session = SESSIONS.get(addr) or request(addr, "GET", "/hello", timeout=5)["session"]
-        SESSIONS[addr] = session
+        if addr not in SESSIONS:
+            hi = request(addr, "GET", "/hello", timeout=5)
+            SESSIONS[addr], WHO[addr] = hi["session"], hi.get("app")
+        session = SESSIONS[addr]
         count = max(time.time_ns() // 1000, pairing.get("_count", 0) + 1)
         pairing["_count"] = count
         msg = f"{method}\n{target}\n{count}\n{size}\n{session}".encode()
@@ -201,9 +207,9 @@ def code_point(code):
     return (x if square else (-x - 486662) % P).to_bytes(32, "little")
 
 
-def is_pocketpost(addr):
+def is_pocketpost(addr, app=POST):
     try:
-        return request(addr, "GET", "/hello", timeout=3).get("app") == "PocketPost"
+        return request(addr, "GET", "/hello", timeout=3).get("app") == app
     except (OSError, ValueError, Problem, AttributeError):
         return False
 
@@ -240,12 +246,12 @@ def broadcast(seconds=1.5):
     return found
 
 
-def locate(cfg=None):
+def locate(cfg=None, app=POST):
     last = (cfg or {}).get("address")
-    if last and is_pocketpost(last):
+    if last and is_pocketpost(last, app):
         return last
     for a in broadcast():
-        if is_pocketpost(a):
+        if is_pocketpost(a, app):
             return a
     return None
 
@@ -254,7 +260,10 @@ NOT_FOUND = ("I can't find the 3DS. Open Pocket Post on it and check it's on the
              "If it is, give me the address from the top right of its bottom screen.")
 
 
-def call(method, path, params=None, **kw):
+NO_GAME = "No test build with the Pocket Post helper library is running on the 3DS. Start one with launch_title or install_and_launch, and give it a few seconds."
+
+
+def call(method, path, params=None, app=POST, **kw):
     cfg = load()
     if "key" not in cfg:
         raise Problem("This PC isn't paired yet. Use pair_3ds with the six-digit code on the 3DS screen.")
@@ -262,15 +271,19 @@ def call(method, path, params=None, **kw):
     try:
         while True:
             last = cfg.get("address")
-            addr = last if last in SESSIONS else locate(cfg)
+            if WHO.get(last, app) != app:
+                SESSIONS.pop(last, None)
+            addr = last if last in SESSIONS else locate(cfg, app)
             known = addr in SESSIONS
             try:
                 if not addr:
-                    raise NoAnswer(NOT_FOUND)
+                    raise NoAnswer(NO_GAME if app == GAME else NOT_FOUND)
                 return request(addr, method, path, params, pairing=cfg, **kw)
             except NoAnswer:            # one missed knock doesn't mean it's gone
                 SESSIONS.pop(addr, None)
                 if time.monotonic() > until:
+                    if app == POST and cfg.get("address") and is_pocketpost(cfg["address"], GAME):
+                        raise Problem("A test build is running on the 3DS, not Pocket Post. close_game goes back.")
                     raise
                 time.sleep(1)
             except Problem as e:
@@ -358,6 +371,11 @@ def newest(folder, ends):
     return sorted((i for i in items if not i.get("folder") and i["path"].lower().endswith(ends)), key=lambda i: [str(type(k)) + str(k).zfill(12) for k in key(i)], reverse=True)
 
 
+def png(w, h, rows):
+    chunk = lambda t, b: struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"".join(b"\0" + r for r in rows))) + chunk(b"IEND", b"")
+
+
 def bmp_to_png(d):
     if d[:2] != b"BM":
         raise Problem("That screenshot isn't a picture I can read.")
@@ -380,8 +398,7 @@ def bmp_to_png(d):
         else:
             out[0::3], out[1::3], out[2::3] = row[2::step], row[1::step], row[0::step]
         rows.append(b"\0" + bytes(out))
-    chunk = lambda t, b: struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b))
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b"")
+    return png(w, abs(h), [r[1:] for r in rows])
 
 
 def read_crash(d):
@@ -517,9 +534,21 @@ def peek(path, n):
     return bytes(got[:n])
 
 
+def number(version):
+    return tuple(int(n) for n in re.findall(r"\d+", str(version))[:3])
+
+
+def need(version, why=None):
+    """Older consoles ignore what they don't know, so check first."""
+    st = call("GET", "/status")
+    if number(st["version"]) < number(version):
+        raise Problem(why or f"That needs Pocket Post {version} on the 3DS, and it has {st['version']}.")
+    return st
+
+
 def brief_reads(status):
     """Older consoles send the whole file, and stall for 20 seconds if we hang up early."""
-    return tuple(int(n) for n in re.findall(r"\d+", str(status.get("version", "0")))[:3]) >= (0, 2, 2)
+    return number(status.get("version", "0")) >= (0, 2, 2)
 
 
 def cia_info(d):
@@ -591,6 +620,7 @@ def N(about): return {"type": "integer", "description": about}
 
 SD = "Full path on the SD card, starting with /, like /cias/game.cia"
 TID = "The title's 16-digit id from list_titles"
+KIND = "save (the default), extra for data some games keep outside their save, or card for the save on the game card in the slot"
 PERMANENT = " Permanent, and nothing on the console asks first, so be sure the person asked for exactly this."
 
 
@@ -742,7 +772,7 @@ def install_from_sd(path, replace=False):
     return f"Installed {path} (title {r['id']}{', over the old version' if r['replaced'] else ''}).{kept(r)}"
 
 
-@tool("Start an installed game or app. Pocket Post closes when it does, so nothing else works until the person opens it again.", {"title": S(TID)}, ["title"], changes=True)
+@tool("Start an installed game or app. Pocket Post closes when it does, so nothing else works until the person opens it again. Test builds with the helper library answer the game_ tools meanwhile, and reopen Pocket Post when they close.", {"title": S(TID)}, ["title"], changes=True)
 def launch_title(title):
     call("POST", "/launch", {"id": title_id(title)})
     return "Starting it now. Pocket Post has closed; wait_for_3ds says when it's back."
@@ -777,12 +807,22 @@ def uninstall_title(title, skip_backup=False):
     return "Uninstalled. " + ("The save was not backed up, as asked." if r["backup_skipped"] else "It had no save to back up.")
 
 
-@tool("Back up a title's save to the SD card.", {"title": S(TID)}, ["title"], changes=True)
-def backup_save(title):
-    r = call("POST", "/backup", {"id": title_id(title)}, timeout=600)
+def save_kind(kind):
+    if kind not in ("save", "extra", "card"):
+        raise Problem("The kind is save, extra or card.")
+    if kind != "save":
+        need("0.3.0")
+    return None if kind == "save" else kind
+
+
+@tool("Back up a title's save to the SD card.", {"title": S(TID + ". Not needed for a game card."), "kind": S(KIND)}, changes=True)
+def backup_save(title=None, kind="save"):
+    if not title and kind != "card":
+        raise Problem("backup_save needs title.")
+    r = call("POST", "/backup", {"kind": save_kind(kind), "id": None if kind == "card" else title_id(title)}, timeout=600)
     if not r["files"]:
         return "The save opened but has no files in it, so nothing was backed up. That's normal if the game was never saved."
-    return f"Backed up {r['files']} files ({human(r['bytes'])}) to {r['path']}"
+    return f"Backed up {r['files']} files ({human(r['bytes'])}) to {r['path']}" + (". This is a raw Game Boy Advance save: a safe copy, but Pocket Post can't put it back yet." if r.get("raw") else "")
 
 
 @tool("List a title's save backups, newest first.", {"title": S(TID)}, ["title"])
@@ -798,16 +838,21 @@ def list_save_backups(title):
 
 
 @tool("Put a backed-up save back into its game, replacing the current one. The current save is backed up first.",
-      {"title": S(TID), "backup": S("The backup's folder, from list_save_backups")}, ["title", "backup"], changes=True, danger=True)
-def restore_save(title, backup):
-    r = call("POST", "/restore", {"id": title_id(title), "path": backup}, timeout=600)
+      {"title": S(TID), "backup": S("The backup's folder, from list_save_backups"), "kind": S(KIND)}, ["title", "backup"], changes=True, danger=True)
+def restore_save(title, backup, kind="save"):
+    how, tid = save_kind(kind), title_id(title)
+    if kind == "card" and call("GET", "/card")["id"] != tid:
+        raise Problem("The game card in the 3DS isn't that title, so nothing was changed.")
+    r = call("POST", "/restore", {"kind": how, "id": tid, "path": backup}, timeout=600)
     return f"Restored {r['files']} files. " + (f"The save from before is in {r['previous']}" if r["previous"] else "The save before it was empty.")
 
 
 @tool("Back up every game's save to this PC, or just the ones whose name or id contains some text. Keeps older versions and skips saves that haven't changed. "
       "A long run pauses partway and says so: call it again to carry on.",
-      {"text": S("Only games whose name or id contains this"), "keep_on_3ds": B("Also leave this run's copies on the SD card"), "again": B("Include games already checked in the last hour")}, changes=True)
-def save_backups_to_pc(text="", keep_on_3ds=False, again=False):
+      {"text": S("Only games whose name or id contains this"), "keep_on_3ds": B("Also leave this run's copies on the SD card"), "extra_data": B("Also back up what some games keep outside their save"), "again": B("Include games already checked in the last hour")}, changes=True)
+def save_backups_to_pc(text="", keep_on_3ds=False, again=False, extra_data=False):
+    if extra_data:
+        need("0.3.0")
     base, start, book = DOWNLOADS / "saves", time.monotonic(), DOWNLOADS / "saves" / "checked.json"
     base.mkdir(parents=True, exist_ok=True)
     try:
@@ -817,17 +862,18 @@ def save_backups_to_pc(text="", keep_on_3ds=False, again=False):
     todo = sorted((t for t in titles()[0] if t["kind"] == "app" and text.lower() in (t["name"] + t["id"]).lower()), key=lambda t: t["name"].lower())
     if not todo:
         raise Problem("No installed game matches that.")
+    todo = [(t, kind) for t in todo for kind in ((None, "extra") if extra_data else (None,))]
     if not again:
-        todo = [t for t in todo if time.time() - checked.get(t["id"], 0) > 3600]
+        todo = [(t, k) for t, k in todo if time.time() - checked.get(t["id"] + (k or ""), 0) > 3600]
     new, same, none, bad, left = [], 0, 0, [], 0
-    for n, t in enumerate(todo):
+    for n, (t, kind) in enumerate(todo):
         if time.monotonic() - start > BUDGET:
             left = len(todo) - n
             break
-        name, card = t["name"] or t["id"], None
+        name, card = (t["name"] or t["id"]) + (" extra data" if kind else ""), None
         try:
             try:
-                r = call("POST", "/backup", {"id": t["id"]}, timeout=600)
+                r = call("POST", "/backup", {"kind": kind, "id": t["id"]}, timeout=600)
             except Problem as e:
                 if "no save data" not in str(e):
                     raise
@@ -835,8 +881,8 @@ def save_backups_to_pc(text="", keep_on_3ds=False, again=False):
             if not r["files"]:
                 none += 1
             else:
-                card, mine = r["path"], base / f"{safe_name(name)} [{t['id']}]"
-                old = sorted(p for p in mine.iterdir() if p.is_dir() and not p.name.endswith(".part")) if mine.is_dir() else []
+                card, mine = r["path"], base / f"{safe_name(t['name'] or t['id'])} [{t['id']}]"
+                old = sorted(p for p in mine.iterdir() if p.is_dir() and not p.name.endswith(".part") and p.name.endswith("-extra") == bool(kind)) if mine.is_dir() else []
                 part = mine / (card.rsplit("/", 1)[-1] + ".part")
                 shutil.rmtree(part, ignore_errors=True)
                 if fetch_folder(card, part) != (r["files"], r["bytes"]):
@@ -849,7 +895,7 @@ def save_backups_to_pc(text="", keep_on_3ds=False, again=False):
                     new.append(f"{name} ({r['files']} files, {human(r['bytes'])})")
                 if not keep_on_3ds:     # only the copy this run just made, now that the PC has it
                     call("POST", "/delete", {"path": card, "contents": "1"}, timeout=600)
-            checked[t["id"]] = time.time()
+            checked[t["id"] + (kind or "")] = time.time()
         except Problem as e:
             if NOT_FOUND in str(e) or "recognise" in str(e):
                 raise
@@ -872,7 +918,9 @@ def restore_save_from_pc(title, folder):
     named = re.search(r"\[([0-9a-f]{16})\]", str(src))
     if named and named[1] != tid:
         raise Problem("That save belongs to a different game, so nothing was changed.")
-    base, made = f"{SAVES}/{tid}/from-PC-{time.strftime('%Y%m%d-%H%M%S')}", set()
+    kind = "extra" if "-extra" in src.name else "save"
+    save_kind(kind)
+    base, made = f"{SAVES}/{tid}/from-PC-{time.strftime('%Y%m%d-%H%M%S')}{'-extra' if kind == 'extra' else ''}", set()
 
     def folder_on_card(path):
         if path not in made:
@@ -890,7 +938,7 @@ def restore_save_from_pc(title, folder):
             at += "/" + part
             folder_on_card(at)
         send(p, f"{at}/{rel.name}")
-    return restore_save(tid, base)
+    return restore_save(tid, base, kind)
 
 
 @tool("Work out what is using the SD card: the biggest titles, installers that are already installed, likely duplicate files, and folder sizes. Only looks; deletes nothing.")
@@ -951,15 +999,19 @@ def storage_report():
     return "\n".join(out)
 
 
-@tool("Fetch and read the newest crash dump Luma saved, for working out why a homebrew build crashed. Given the build's .elf, it also names the functions and lines involved.",
-      {"program": S("Full PC path of the .elf the crashed build came from. Line numbers need it compiled with -g.")}, changes=True)
-def latest_crash(program=None):
+def crash_dumps():
     try:
-        found = newest("/luma/dumps/arm11", ".dmp")
+        return newest("/luma/dumps/arm11", ".dmp")
     except Problem as e:
         if "no folder" not in str(e):
             raise
-        found = []
+        return []
+
+
+@tool("Fetch and read the newest crash dump Luma saved, for working out why a homebrew build crashed. Given the build's .elf, it also names the functions and lines involved.",
+      {"program": S("Full PC path of the .elf the crashed build came from. Line numbers need it compiled with -g.")}, changes=True)
+def latest_crash(program=None):
+    found = crash_dumps()
     if not found:
         return "There are no crash dumps on the SD card."
     p = fetch_new(found[0]["path"])
@@ -1071,6 +1123,428 @@ def send_message(text):
     return "Delivered."
 
 
+# ------------------------------------------------------------------ your own test builds (see library/)
+
+BUTTONS = {"a": 1, "b": 2, "select": 4, "start": 8, "right": 16, "left": 32, "up": 64, "down": 128, "r": 256, "l": 512, "x": 1024, "y": 2048, "zl": 1 << 14, "zr": 1 << 15}
+STEP_HELP = ("Steps in order, played frame by frame: 'A' taps a button, 'hold RIGHT 60' holds one (or A+B) for 60 frames, 'circle 150 0 60' pushes the Circle Pad "
+             "(x and y up to 155), 'touch 160 120' or 'touch 160 120 30' touches the bottom screen, 'wait 60' waits.")
+
+
+def L(about): return {"type": "array", "items": {"type": "string"}, "description": about}
+
+
+def step_list(steps):
+    return [s.strip() for s in (steps.split(",") if isinstance(steps, str) else steps) if str(s).strip()]
+
+
+def read_step(text):
+    """One step as (frames, keys, circle x, circle y, touch x, touch y) tuples."""
+    w = text.lower().split()
+    try:
+        n = [int(x) for x in w[1:]] if w[0] in ("wait", "circle", "touch") else []
+        if w[0] == "wait" and len(n) == 1:
+            out = [(n[0], 0, 0, 0, 0, 0)]
+        elif w[0] == "circle" and len(n) == 3:
+            out = [(n[2], 0, n[0], n[1], 0, 0)]
+        elif w[0] == "touch" and len(n) in (2, 3):
+            out = [(n[2] if len(n) == 3 else 4, 1 << 20, 0, 0, n[0], n[1]), (4, 0, 0, 0, 0, 0)]
+        else:
+            hold = w[0] == "hold"
+            if len(w) != (3 if hold else 1):
+                raise ValueError
+            out = [(int(w[2]) if hold else 4, sum(BUTTONS[k] for k in set(w[1 if hold else 0].split("+"))), 0, 0, 0, 0), (4, 0, 0, 0, 0, 0)]
+        f, _, cx, cy, tx, ty = out[0]
+        if not (1 <= f <= 3600 and abs(cx) <= 155 and abs(cy) <= 155 and 0 <= tx <= 319 and 0 <= ty <= 239):
+            raise ValueError
+        return out
+    except (ValueError, KeyError):
+        raise Problem(f"I don't understand the step '{text}'. {STEP_HELP}")
+
+
+def in_game(method, path, params=None, **kw):
+    return call(method, path, params, app=GAME, **kw)
+
+
+def play(steps):
+    """Send presses in batches and wait for each to finish."""
+    todo = [t for s in steps for t in read_step(s)]
+    while todo:
+        part, todo = todo[:50], todo[50:]
+        in_game("POST", "/play", {"s": "~".join(f"{f}.{k:x}.{a}.{b}.{x}.{y}" for f, k, a, b, x, y in part)})
+        end, last, moved = time.monotonic() + 300, -1, time.monotonic()
+        while True:
+            time.sleep(.1)
+            p = in_game("GET", "/perf")
+            if not p["playing"]:
+                break
+            if p["frames"] != last:
+                last, moved = p["frames"], time.monotonic()
+            if time.monotonic() > end or time.monotonic() - moved > 8:
+                raise Problem("The game stopped drawing or reading buttons partway through the steps, so it may be stuck.")
+
+
+def picture(which):
+    """What a screen shows now, as (width, height, RGB rows)."""
+    got = io.BytesIO()
+    in_game("GET", "/screen", {"which": which}, sink=got)
+    d = got.getvalue()
+    if d[:4] != b"PPSC" or len(d) < 16:
+        raise Problem("The game sent a picture I can't read.")
+    w, h, kind, stride = struct.unpack_from("<HHB3xI", d, 4)
+    size = {0: 4, 1: 3, 2: 2, 3: 2, 4: 2}.get(kind)
+    if not size or len(d) != 16 + stride * w or stride < h * size:
+        raise Problem("The game sent a picture I can't read.")
+    planes = []
+    if size > 2:            # stored as A B G R, or B G R
+        planes = [d[16 + size - 1 - c::1] for c in range(3)]
+        rgb = lambda x: [planes[c][x * stride:x * stride + h * size:size] for c in range(3)]
+    else:
+        parts = {2: ((11, 31), (5, 63), (0, 31)), 3: ((11, 31), (6, 31), (1, 31)), 4: ((12, 15), (8, 15), (4, 15))}[kind]
+        def rgb(x):
+            v = struct.unpack_from(f"<{h}H", d, 16 + x * stride)
+            return [bytes((p >> s & m) * 255 // m for p in v) for s, m in parts]
+    rows = [bytearray(w * 3) for _ in range(h)]
+    for x in range(w):      # the screens are mounted sideways: each run of memory is a column, bottom first
+        r, g, b = rgb(x)
+        for y in range(h):
+            i = h - 1 - y
+            rows[y][x*3:x*3+3] = bytes((r[i], g[i], b[i]))
+    return w, h, [bytes(r) for r in rows]
+
+
+def read_png(d):
+    """Only the plain kind this program writes."""
+    w, h, bits, colour = struct.unpack_from(">IIBB", d, 16)
+    at, data = 8, b""
+    while at < len(d):
+        n, = struct.unpack_from(">I", d, at)
+        if d[at+4:at+8] == b"IDAT":
+            data += d[at+8:at+8+n]
+        at += n + 12
+    raw = zlib.decompress(data)
+    if (bits, colour) != (8, 2) or len(raw) != h * (w * 3 + 1) or any(raw[::w * 3 + 1]):
+        raise Problem("A saved picture was changed by another program, so it can't be compared. Run again with new_pictures turned on.")
+    return w, h, [raw[y * (w * 3 + 1) + 1:(y + 1) * (w * 3 + 1)] for y in range(h)]
+
+
+def compare(a, b):
+    """Percent of pixels that differ clearly, and a picture of where."""
+    if a[:2] != b[:2]:
+        return 100.0, a
+    w, h, n, rows = a[0], a[1], 0, []
+    for p, q in zip(a[2], b[2]):
+        if p == q:
+            rows.append(bytes(v // 4 for v in p))
+            continue
+        out = bytearray(v // 4 for v in p)
+        for x in range(0, w * 3, 3):
+            if max(abs(p[x] - q[x]), abs(p[x+1] - q[x+1]), abs(p[x+2] - q[x+2])) > 24:
+                n += 1
+                out[x:x+3] = b"\xff\x30\x60"
+        rows.append(bytes(out))
+    return 100 * n / (w * h), (w, h, rows)
+
+
+def speed_text(p):
+    if not p["measured"]:
+        return "No frames were measured." + (f" The last one was {p['since_frame_ms'] / 1000:.1f} s ago, so the game may be stuck." if p["frames"] else "")
+    out = [f"{1000 / p['avg']:.1f} frames a second over {p['measured']} frames (typical {p['p50']} ms, 95% within {p['p95']} ms, worst {p['worst']} ms, {p['slow']} clearly slow)."]
+    if p["cpu_ms"] >= 0:
+        out.append(f"The last frame used {p['cpu_ms']:.1f} ms of processor and {p['gpu_ms']:.1f} ms of graphics time.")
+    out.append(f"Memory: {human(p['heap_used'])} used of a {human(p['heap_size'])} heap, {human(p['linear_free'])} graphics memory and {human(p['vram_free'])} video memory free.")
+    if p["values"]:
+        out.append("Watched: " + ", ".join(f"{k} = {v:g}" for k, v in p["values"].items()))
+    return "\n".join(out)
+
+
+def measure(seconds):
+    in_game("GET", "/perf", {"reset": "1"})
+    time.sleep(max(1, min(int(seconds), 15)))
+    return in_game("GET", "/perf")
+
+
+def wait_for(app, seconds):
+    until = time.monotonic() + seconds
+    while True:
+        a = locate(load(), app)
+        if a or time.monotonic() > until:
+            return a
+        time.sleep(1)
+
+
+def live_log():
+    got = io.BytesIO()
+    in_game("GET", "/log", sink=got)
+    return got.getvalue().partition(b"\n")[2].decode("utf-8", "replace")
+
+
+@tool("Read the log of a test build that has the Pocket Post helper library in it. While the game runs this is live; otherwise it's the last run's, kept on the SD card, which also works after a crash.",
+      {"lines": N("How many of the newest lines"), "title": S("Which game's kept log, by title id. Left out: the newest.")})
+def game_log(lines=100, title=None):
+    if not title and locate(load(), GAME):
+        text, where = live_log(), "The running game's log"
+    else:
+        folder = "/3ds/PocketPost-logs"
+        try:
+            found = [i for i in listing(folder)[0] if re.fullmatch(f"{title_id(title)}.txt" if title else r"[0-9a-f]{16}\.txt", i["name"])]
+        except Problem as e:
+            if "no folder" not in str(e):
+                raise
+            found = []
+        if not found:
+            raise Problem("There is no log. Only games built with the helper library keep one.")
+        newest_ = max(found, key=lambda i: i.get("modified", 0))
+        got = io.BytesIO()
+        call("GET", "/file", {"path": f"{folder}/{newest_['name']}"}, sink=got)
+        text, where = got.getvalue().decode("utf-8", "replace"), f"The last run's log ({newest_['name'][:-4]})"
+    return "\n".join([f"{where}:"] + text.splitlines()[-max(1, min(int(lines), 500)):])
+
+
+@tool("Measure the running test build: frame times, processor and graphics time, memory, and any numbers it reports. Needs the helper library in the game.",
+      {"seconds": N("How long to measure, 1 to 15")})
+def game_performance(seconds=5):
+    return speed_text(measure(seconds))
+
+
+@tool("See what the running test build is showing. Needs the helper library in the game.", {"screen": S("top, bottom, or both")})
+def game_screenshot(screen="both"):
+    if screen not in ("top", "bottom", "both", "right"):
+        raise Problem("The screen is top, bottom or both.")
+    out = []
+    for which in ("top", "bottom") if screen == "both" else (screen,):
+        data, stamp = png(*picture(which)), time.strftime("%Y%m%d-%H%M%S")
+        p, i = DOWNLOADS / "game pictures" / f"{stamp}-{which}.png", 2
+        p.parent.mkdir(parents=True, exist_ok=True)
+        while p.exists():
+            p, i = p.with_name(f"{stamp}-{which}-{i}.png"), i + 1
+        p.write_bytes(data)
+        out += [f"{which} screen, saved to {p}", {"png": data}]
+    return out
+
+
+@tool("Press buttons in the running test build, then say how it's doing. Needs the helper library in the game.", {"steps": L(STEP_HELP)}, ["steps"], changes=True)
+def game_press(steps):
+    steps = step_list(steps)
+    play(steps)
+    return f"Played {len(steps)} steps."
+
+
+@tool("Close the running test build and go back to Pocket Post. Needs the helper library in the game.", changes=True)
+def close_game():
+    in_game("POST", "/close")
+    SESSIONS.clear()
+    if not wait_for(POST, 45):
+        raise Problem("The game was told to close, but Pocket Post hasn't opened. The game may be stuck, or not call pp_stop. Open Pocket Post by hand.")
+    return "Closed. Pocket Post is open again."
+
+
+@tool("Test a build by itself: install it, start it, play steps, take pictures and compare them with the last approved ones, then report its speed, log and any crash. "
+      "The game needs the helper library. The first run saves its pictures as the approved ones.",
+      {"name": S("A name for this test, so its pictures are kept together"), "steps": L(STEP_HELP + " Also 'picture title-screen' takes a named picture of both screens, and 'expect some text' checks the log."),
+       "local_path": S("Full PC path of the .cia to install first"), "title": S("Or the title id of one already installed"), "program": S("The build's .elf, to explain a crash"),
+       "new_pictures": B("Approve this run's pictures, replacing the old ones"), "leave_open": B("Leave the game running afterwards")}, ["name", "steps"], changes=True)
+def test_game(name, steps, local_path=None, title=None, program=None, new_pictures=False, leave_open=False):
+    steps, base = step_list(steps), DOWNLOADS / "tests" / safe_name(name)
+    for s in steps:                     # find mistakes before touching the console
+        if not s.lower().startswith(("picture ", "expect ")):
+            read_step(s)
+    if not (local_path or title):
+        raise Problem("Give local_path to install a build, or title for one that's installed.")
+    before = {i["path"] for i in crash_dumps()}
+    if local_path:
+        title = re.search(r"title ([0-9a-f]{16})", install_cia(local_path, replace=True)).group(1)
+    launch_title(title)
+    SESSIONS.clear()
+    out, ok, stuck, p, log = [], True, None, None, ""
+    if not wait_for(GAME, 40):
+        ok, stuck = False, "The game didn't answer within 40 seconds. It crashed while starting, or it wasn't built with the helper library."
+    else:
+        try:
+            in_game("GET", "/perf", {"reset": "1"})
+            held = []
+            for s in steps + [""]:
+                word, _, rest = s.partition(" ")
+                if s and word.lower() not in ("picture", "expect"):
+                    held.append(s)
+                    continue
+                play(held)
+                held = []
+                if word.lower() == "expect":
+                    good = rest.lower() in live_log().lower()
+                    ok &= good
+                    out.append(f"{'PASS' if good else 'FAIL'}  the log says '{rest}'")
+                elif s:
+                    for which in ("top", "bottom"):
+                        now, f = picture(which), base / f"{safe_name(rest)}-{which}.png"
+                        f.parent.mkdir(parents=True, exist_ok=True)
+                        if new_pictures or not f.exists():
+                            f.write_bytes(png(*now))
+                            out.append(f"SAVED {f.name} as the approved picture")
+                            continue
+                        off, where = compare(read_png(f.read_bytes()), now)
+                        good = off <= 0.5
+                        ok &= good
+                        out.append(f"{'PASS' if good else 'FAIL'}  {f.name}: {off:.2f}% of it differs")
+                        if not good:
+                            f.with_name(f.stem + ".now.png").write_bytes(png(*now))
+                            f.with_name(f.stem + ".changes.png").write_bytes(png(*where))
+                            out[-1] += f" (see {f.stem}.now.png and .changes.png)"
+            p = in_game("GET", "/perf")
+            log = live_log()
+            if not leave_open:
+                out.append(close_game())
+        except (Problem, OSError) as e:
+            ok, stuck = False, str(e)
+    if stuck:
+        out.append(f"FAIL  {stuck}")
+        if locate(load()):              # it closed or crashed back to Pocket Post
+            fresh = [i for i in crash_dumps() if i["path"] not in before]
+            out.append(latest_crash(program) if fresh else "There is no new crash dump.")
+        else:
+            out.append("Pocket Post isn't open. If Luma's crash screen is up, press a button on it, open Pocket Post, then use latest_crash and game_log.")
+    return "\n".join([f"{'PASSED' if ok else 'FAILED'}: {name}"] + out + ([speed_text(p)] if p else []) + ([f"Pictures are in {base}"] if base.exists() else []) + (["Log:"] + log.splitlines()[-30:] if log else []))
+
+
+@tool("Run an installed test build under Luma's debugger: stop at a function or line, or wherever it crashes, and show how it got there. First, on the 3DS, the person opens Luma's menu "
+      "(L + D-Pad Down + Select), chooses Debugger options, then Enable debugger, then Force-debug next application at launch. Needs devkitPro and the build's .elf.",
+      {"title": S(TID), "program": S("Full PC path of the .elf the installed build came from"), "stop_at": L("Functions or file.c:line places to stop at. Left out: only a crash stops it."),
+       "show": L("Variables or simple expressions to print when it stops, like player.x"), "seconds": N("How long to wait for it to stop, up to 180")}, ["title", "program"], changes=True)
+def debug_game(title, program, stop_at=(), show=(), seconds=60):
+    exe, elf = find_tool("arm-none-eabi-gdb"), Program(program).path
+    if not exe:
+        raise Problem("I need devkitPro's arm-none-eabi-gdb, and couldn't find it.")
+    script = debug_script(elf, step_list(stop_at), step_list(show), "HOST")      # checks the names first
+    launch_title(title)
+    addr = load()["address"]
+    SESSIONS.clear()
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "steps.gdb"
+        f.write_text(script.replace("HOST", addr), "utf-8")
+        try:
+            r = subprocess.run([exe, "-nx", "-batch", "-x", str(f)], capture_output=True, text=True, errors="replace", timeout=max(10, min(int(seconds), 180)), stdin=subprocess.DEVNULL)
+            text = r.stdout + r.stderr
+        except subprocess.TimeoutExpired as e:
+            got = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else e.stdout or ""
+            return f"It didn't stop within {seconds} seconds, so I let go of it.\n{got[-1500:]}"
+    if re.search(r"timed out|refused|could not connect", text, re.I):
+        raise Problem("Luma's debugger didn't answer. Turn on 'Enable debugger' and 'Force-debug next application at launch' in Luma's menu, then try again.")
+    return text[-6000:]
+
+
+def debug_script(elf, stop_at, show, addr):
+    for s in stop_at:
+        if not re.fullmatch(r"[A-Za-z_][\w:.~]*|[\w.\-]+:\d+", s):
+            raise Problem(f"'{s}' isn't a function name or file.c:line.")
+    for s in show:                      # plain values only: gdb can also run programs on this PC
+        if not re.fullmatch(r"[\w.\->\[\]*&() +]+", s) or re.search(r"[\w)\]]\s*\(", s):
+            raise Problem(f"I can only show plain variables, not '{s}'.")
+    path = str(elf).replace("\\", "/")
+    return "\n".join(["set pagination off", "set confirm off", "set auto-load off", "set tcp auto-retry on", "set tcp connect-timeout 25", "set breakpoint pending off", f'file "{path}"', f"target extended-remote {addr}:4003"]
+                     + [f"break {s}" for s in stop_at] + ["continue", "echo \\nHow it got there:\\n", "backtrace 20", "echo \\nRegisters:\\n", "info registers"]
+                     + [x for s in show for x in (f"echo \\n{s}:\\n", f"print {s}")] + ["detach"]) + "\n"
+
+
+# ------------------------------------------------------------------ looking after the console
+
+@tool("Say which game card is in the 3DS.")
+def game_card():
+    need("0.3.0")
+    c = call("GET", "/card")
+    return {"3ds": f"{c['name'] or 'A game with no readable name'} (title {c['id']}). backup_save and restore_save work on it with kind set to card.", "ds": "A DS game card. Pocket Post can only work with 3DS ones.",
+            "none": "There is no game card in the 3DS."}.get(c["card"], "The game card could not be read. Take it out and put it back in.")
+
+
+@tool("Update Pocket Post on the 3DS over Wi-Fi: it closes, a helper installs the new version, and it opens again by itself. Pairings are kept.",
+      {"local_path": S("The new PocketPost.cia on the PC. Left out: the one next to this program.")}, changes=True)
+def update_pocket_post(local_path=None):
+    p = local_file(local_path or Path(__file__).resolve().parent.parent / "PocketPost.cia")
+    old = need("0.3.0", "This version can't update itself yet. Send the CIA with upload_file and install it with FBI this once.")
+    with open(p, "rb") as f:
+        call("POST", "/update", body=f, size=os.fstat(f.fileno()).st_size, timeout=180)
+    SESSIONS.clear()
+    time.sleep(3)
+    if not wait_for(POST, 90):
+        raise Problem("The new version was handed over, but Pocket Post hasn't come back. Look at the 3DS screen: it says what happened. The file is also in /3ds/PocketPost/update.cia for FBI.")
+    new = call("GET", "/status")["version"]
+    return f"Pocket Post is back, now version {new}." + (" That's the same version as before." if new == old["version"] else f" It was {old['version']}.")
+
+
+@tool("Copy the SD card to this PC. The first run takes hours; later ones only fetch new or changed files, and keep the versions they replace. Skips installed games (their saves have save_backups_to_pc) and "
+      "the pairing keys. Pauses when its time is up: call it again to carry on.",
+      {"minutes": N("How long to work before pausing. Default 3; use more only from the command line."), "folder": S("Only this SD card folder")}, changes=True)
+def backup_sd_card(minutes=3, folder="/"):
+    base, start, limit = DOWNLOADS / "SD card", time.monotonic(), max(1, int(minutes)) * 60
+    book, old = base / "copied.json", DOWNLOADS / "SD card older versions" / time.strftime("%Y%m%d")
+    base.mkdir(parents=True, exist_ok=True)
+    try:
+        b = json.loads(book.read_text("utf-8"))
+    except (OSError, ValueError):
+        b = {}
+    b.setdefault("have", {})
+
+    def keep():
+        tmp = book.with_suffix(".tmp")
+        tmp.write_text(json.dumps(b), "utf-8")
+        os.replace(tmp, book)
+    if b.get("folder") != folder or time.time() - b.get("began", 0) > 86400:
+        b.update(folder=folder, began=time.time(), dirs=[folder], todo=[], size=0)
+    while b["dirs"]:                    # look at everything first, then copy small files before big ones
+        if time.monotonic() - start > limit:
+            keep()
+            return f"Still looking through the card: {len(b['dirs'])} folders to go, {len(b['todo'])} files to copy so far. Call backup_sd_card again to carry on."
+        d = b["dirs"][0]
+        for i in listing(d)[0]:
+            path = f"{'' if d == '/' else d}/{i['name']}"
+            if i.get("folder"):
+                if path.lower() not in ("/nintendo 3ds", "/3ds/pocketpost"):
+                    b["dirs"].append(path)
+            elif b["have"].get(path) != [i["size"], i.get("modified", 0)]:
+                b["todo"].append([i["size"], path, i.get("modified", 0)])
+        b["dirs"].pop(0)
+    b["todo"].sort()
+    n = size = 0
+    bad, last = [], time.monotonic()
+    while b["todo"] and time.monotonic() - start <= limit:
+        want, path, when = b["todo"][0]
+        dest = base.joinpath(*(("_" if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", x) else "") + safe_name(x) for x in path.strip("/").split("/")))
+        fresh = dest.with_name(dest.name + ".new")
+        try:
+            fresh.unlink(missing_ok=True)
+            if fetch(path, fresh).stat().st_size != want:
+                raise Problem("it changed while it was being copied")
+            if dest.exists():
+                away = old / dest.relative_to(base)
+                away.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(dest, away)
+            os.replace(fresh, dest)
+            b["have"][path], n, size = [want, when], n + 1, size + want
+        except Problem as e:
+            fresh.unlink(missing_ok=True)
+            if NOT_FOUND in str(e) or "dropped" in str(e) or "recognise" in str(e):
+                keep()
+                raise Problem(f"{e} {n} files were copied first, and the next run carries on from there.")
+            bad.append(f"  skipped {path}: {e}")
+        b["todo"].pop(0)
+        if time.monotonic() - last > 10:
+            keep()
+            last = time.monotonic()
+    left = len(b["todo"])
+    if not left:
+        b["began"] = 0
+    keep()
+    return "\n".join([f"Copied {n} files ({human(size)}) to {base}." + (f" {left} files ({human(sum(t[0] for t in b['todo']))}) to go: call backup_sd_card again to carry on." if left else " The copy is up to date.")] + bad[:20])
+
+
+@tool("Measure how fast this PC can send to the 3DS, without writing to the SD card.")
+def wifi_speed():
+    need("0.3.0")
+    n, out = 2_000_000, []
+    for room in (None, 16384, 65536, 131072):
+        r = call("POST", "/speed", {"room": room}, body=io.BytesIO(bytes(n)), size=n, timeout=60)
+        out.append(f"{'usual setting' if room is None else f'{room // 1024} KB buffer'}: {n / 1000 / max(r['ms'], 1):.2f} MB/s in {r['reads']} pieces")
+    return "\n".join(out)
+
+
 # ------------------------------------------------------------------ MCP and command line
 
 def run(name, args):
@@ -1087,6 +1561,8 @@ def run(name, args):
     for k, v in args.items():
         if props[k]["type"] == "boolean" and not isinstance(v, bool):
             raise Problem(f"{k} must be true or false.")
+        if props[k]["type"] == "array" and not (isinstance(v, str) or isinstance(v, list) and all(isinstance(x, str) for x in v)):
+            raise Problem(f"{k} must be a list of texts.")
     return t["fn"](**args)
 
 

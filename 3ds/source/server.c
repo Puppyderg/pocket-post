@@ -15,6 +15,7 @@
 #include <time.h>
 #include <unistd.h>
 #ifdef _WIN32
+int test_port(void);
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #define poll WSAPoll
@@ -460,7 +461,7 @@ static void do_files(Req *r)
         bool ok = stat(one, &st) == 0;
         put(&b, "%s{\"name\":", shown++ ? "," : ""); put_str(&b, e->d_name);
         if (ok && S_ISDIR(st.st_mode)) put(&b, ",\"folder\":true}");
-        else put(&b, ",\"size\":%lld}", ok ? (long long)st.st_size : -1LL);
+        else put(&b, ",\"size\":%lld,\"modified\":%lld}", ok ? (long long)st.st_size : -1LL, ok ? (long long)st.st_mtime : 0LL);
     }
     closedir(d);
     put(&b, "],\"more\":%s,\"next\":%d,\"free\":%llu}", more ? "true" : "false", from + shown, (unsigned long long)pl_free_space());
@@ -688,11 +689,10 @@ const char *cia_check(const uint8_t *d, size_t n, uint64_t total, uint64_t *id)
     if (memcmp(a, b, 8)) return "This CIA's ticket and contents name different titles.";
     *id = (uint64_t)be32(b) << 32 | be32(b + 4);
     if (!title_allowed(*id)) return "This CIA is a system title. Pocket Post only installs games and apps to the SD card.";
-    if (*id == APP_TITLE_ID) return "Pocket Post can't replace itself while it's running. Use FBI for this one.";
     return NULL;
 }
 
-static SaveState backup(uint64_t id, char *rel, Tally *t);
+static SaveState backup(SaveKind kind, uint64_t id, char *rel, Tally *t);
 
 // replace: 1 lets the console overwrite the old version, which stays if anything fails.
 // 2 removes it first, for when the console won't; its save is backed up before that.
@@ -708,11 +708,13 @@ static void install(Req *r, Source *s, uint64_t total, const char *name)
     if (!s->f && !go_ahead(r)) why = "The connection dropped.";
     else if (!fill(s, s_chunk, n)) why = g.cancel ? "Stopped on the 3DS." : "The connection dropped.";
     else why = cia_check(s_chunk, n, total, &id);
+    if (!why && (id == APP_TITLE_ID || id == UPDATER_ID)) why = "Pocket Post can't replace itself while it's running. Use update_pocket_post for this one.";
     if (!why && (there = pl_title_installed(id)) && strcmp(flag, "1") && strcmp(flag, "2")) { status = 409; why = "This title is already installed. Ask again with replace turned on to install over it."; }
     if (!why && there && flag[0] == '2') {
         Tally t; status = 500;
         memcpy(s_next, s_chunk, n);             // backing up uses s_chunk
-        if (backup(id, rel, &t) == SAVE_ERROR) why = "Its save could not be backed up first, so nothing was changed.";
+        SaveState was = backup(FROM_SD, id, rel, &t);
+        if (was == SAVE_ERROR || was == SAVE_RAW) why = "Its save could not be backed up first, so nothing was changed.";
         else if ((err = pl_uninstall(id))) step = "removing the old version";
         else gone = true;
         memcpy(s_chunk, s_next, n); g.job_done = 0;
@@ -754,8 +756,40 @@ static void do_install(Req *r)
     install(r, &s, r->length, base(name));
 }
 
+// Keeps the new version on the SD card, then hands over to the updater. See 3ds/updater.
+static void do_update(Req *r)
+{
+    char to[PATH_MAX_]; uint64_t id = 0, card; int32_t err = 0; const char *why = NULL; Source s = { r, NULL };
+    if (!r->has_length || r->length < 0x2040 || r->length > (64 << 20)) { fail(r, 400, "That is not Pocket Post."); return; }
+    if (r->length + (64 << 20) > pl_free_space()) { fail(r, 507, "There is not enough free space on the SD card."); return; }
+    snprintf(to, sizeof to, "%s" APP_DIR "/update.cia", pl_root());
+    size_t n = r->length > CHUNK ? CHUNK : r->length; FILE *out = NULL;
+    job_begin(JOB_RECEIVE, "my new version", r->length);
+    if (!go_ahead(r) || !fill(&s, s_chunk, n)) why = g.cancel ? "Stopped on the 3DS." : "The connection dropped.";
+    else if (!(why = cia_check(s_chunk, n, r->length, &id)) && id != APP_TITLE_ID) why = "That is not Pocket Post.";
+    if (!why && !(out = fopen(to, "wb"))) why = "The 3DS could not write to its SD card.";
+    if (out) { setvbuf(out, NULL, _IONBF, 0); why = pour(&s, out, r->length, n, &err, &card); if (fclose(out) && !why) why = "The 3DS could not write to its SD card."; }
+    if (!why && (err = pl_install_updater())) why = "The 3DS would not install the updater.";
+    if (why && out) remove(to);
+    g.cancel = false; job_end(!why);
+    if (why) { fail(r, 500, "%s (error %08lX) This version is unchanged.", why, (unsigned long)(uint32_t)err); return; }
+    reply(r, 200, "{\"ok\":true}", 11);
+    pl_lock(); g.launch = UPDATER_ID; pl_unlock();
+}
+
+// Receives and throws away, to tell slow Wi-Fi from a slow card.
+static void do_speed(Req *r)
+{
+    char t[12] = ""; int room = 0, reads = 0; uint64_t left = r->length, began;
+    if (param(r, "room", t, sizeof t) && (room = atoi(t)) >= 4096 && room <= 262144) setsockopt(r->fd, SOL_SOCKET, SO_RCVBUF, (char *)&room, sizeof room);
+    if (!left || left > (32 << 20) || !go_ahead(r)) { fail(r, 400, "Send 1 byte to 32 MB."); return; }
+    for (began = pl_ms(); left; reads++) { int k = recv_some(r->fd, s_chunk, left > CHUNK ? CHUNK : (int)left); if (k <= 0) return; left -= k; }
+    Buf b = {0}; put(&b, "{\"ms\":%u,\"reads\":%d}", (unsigned)(pl_ms() - began), reads); reply_buf(r, &b);
+}
+
 // ---------------------------------------------------------------- copying, deleting, saves
 
+static bool s_sized;        // copying into a place where files are made at their full size
 
 // Walks a tree. act 0 counts, 1 deletes what is inside, 2 copies to `to`.
 static void walk(char *from, char *to, int act, int depth, Tally *t)
@@ -786,7 +820,8 @@ static void walk(char *from, char *to, int act, int depth, Tally *t)
             } else {
                 if (act == 1 && remove(from)) t->why = "A file could not be deleted.";
                 if (act == 2) {
-                    FILE *in = fopen(from, "rb"), *out = in ? fopen(to, "wb") : NULL; size_t k = 0;
+                    FILE *in = fopen(from, "rb"), *out = NULL; size_t k = 0;
+                    if (in && (!s_sized || pl_make_sized(to, st.st_size))) out = fopen(to, s_sized ? "r+b" : "wb");
                     if (!out) t->why = "A file could not be copied.";
                     while (!t->why && (k = fread(s_chunk, 1, CHUNK, in))) if (fwrite(s_chunk, 1, k, out) != k) t->why = "A file could not be written.";
                     if (in && ferror(in)) t->why = "A file could not be read.";
@@ -831,33 +866,50 @@ static void do_delete(Req *r)
 
 static bool make_dir(const char *rel) { char f[PATH_MAX_]; snprintf(f, sizeof f, "%s%s", pl_root(), rel); return !mkdir(f, 0777) || exists(f); }
 
+static int32_t s_gba;        // why the Game Boy Advance way didn't work either
+
 // Copies a title's save to the SD card. SAVE_NONE when it has none; `rel` gets the folder.
-static SaveState backup(uint64_t id, char *rel, Tally *t)
+static SaveState backup(SaveKind kind, uint64_t id, char *rel, Tally *t)
 {
-    char root[64], from[PATH_MAX_], to[PATH_MAX_], stamp[24]; time_t now = time(NULL);
+    char root[64], from[PATH_MAX_], to[PATH_MAX_], stamp[32]; time_t now = time(NULL);
     memset(t, 0, sizeof *t);
-    SaveState s = pl_save_open(id, root);
-    if (s != SAVE_OK) return s;
-    strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", localtime(&now));
+    SaveState s = pl_save_open(kind, id, root); bool raw = s == SAVE_ERROR && kind == FROM_SD;
+    if (s != SAVE_OK && !raw) return s;
+    strftime(stamp, sizeof stamp, kind == FROM_EXTRA ? "%Y%m%d-%H%M%S-extra" : "%Y%m%d-%H%M%S", localtime(&now));
     snprintf(rel, PATH_MAX_, SAVES_DIR "/%016llx", (unsigned long long)id);
     bool ok = make_dir(SAVES_DIR) && make_dir(rel);
     size_t n = strlen(rel); snprintf(rel + n, PATH_MAX_ - n, "/%s", stamp);
     snprintf(to, sizeof to, "%s%s", pl_root(), rel);
     for (int i = 2; ok && exists(to) && i < 100; i++) { snprintf(rel + n, PATH_MAX_ - n, "/%s-%d", stamp, i); snprintf(to, sizeof to, "%s%s", pl_root(), rel); }
     if (!ok || mkdir(to, 0777)) t->why = "The backup folder could not be made.";
+    else if (raw) {
+        snprintf(from, sizeof from, "%.*s/gba-save.bin", PATH_MAX_ - 20, to);
+        if (!(s_gba = pl_gba_save(id, from, &t->bytes))) { t->files = 1; return SAVE_RAW; }
+        remove(from); rmdir(to); rel[0] = 0; return SAVE_ERROR;
+    }
     else {
         snprintf(from, sizeof from, "%s", root);
         walk(from, to, 2, 0, t);
         if (t->why) { char junk[PATH_MAX_]; Tally x = {0}; bool c = g.cancel; g.cancel = false; strcpy(junk, to); walk(junk, NULL, 1, 0, &x); rmdir(to); g.cancel = c; }  // no half backups
     }
-    pl_save_close(id, false);
+    pl_save_close(kind, id, false);
     if (!t->why && !t->files) { char junk[PATH_MAX_]; Tally x = {0}; strcpy(junk, to); walk(junk, NULL, 1, 0, &x); rmdir(to); rel[0] = 0; return SAVE_EMPTY; }
     return t->why ? SAVE_ERROR : SAVE_OK;
 }
 
-static bool take_title(Req *r, uint64_t *id)
+static bool take_title(Req *r, SaveKind *kind, uint64_t *id)
 {
-    char s[20] = "", *e;
+    char s[20] = "", *e; Title t = {0};
+    param(r, "kind", s, sizeof s);
+    *kind = !strcmp(s, "card") ? FROM_CARD : !strcmp(s, "extra") ? FROM_EXTRA : FROM_SD;
+    if (s[0] && *kind == FROM_SD) { fail(r, 400, "I don't know that kind of save."); return false; }
+    if (*kind == FROM_CARD) {
+        int c = pl_card(&t); *id = t.id;
+        if (c != 1) fail(r, 404, c == 2 ? "That's a DS game card. Pocket Post only knows 3DS ones." : c ? "The game card could not be read. Take it out and put it back in." : "There is no game card in the 3DS.");
+        else if (!title_allowed(*id)) { fail(r, 403, "That is a system title. Pocket Post never touches those."); return false; }
+        return c == 1;
+    }
+    s[0] = 0;
     param(r, "id", s, sizeof s); *id = strtoull(s, &e, 16);
     if (*e || strlen(s) != 16) { fail(r, 400, "Give the title's 16-digit id."); return false; }
     if (!title_allowed(*id)) { fail(r, 403, "That is a system title. Pocket Post never touches those."); return false; }
@@ -865,37 +917,47 @@ static bool take_title(Req *r, uint64_t *id)
     return true;
 }
 
+static void do_card(Req *r)
+{
+    Title t = {0}; int c = pl_card(&t); Buf b = {0};
+    put(&b, "{\"card\":\"%s\",\"id\":\"%016llx\",\"name\":", c == 1 ? "3ds" : c == 2 ? "ds" : c ? "unreadable" : "none", c == 1 ? (unsigned long long)t.id : 0ULL);
+    put_str(&b, c == 1 ? t.name : ""); put(&b, "}"); reply_buf(r, &b);
+}
+
 static void do_backup(Req *r)
 {
-    uint64_t id; char rel[PATH_MAX_]; Tally t;
-    if (!take_title(r, &id)) return;
+    SaveKind kind; uint64_t id; char rel[PATH_MAX_]; Tally t;
+    if (!take_title(r, &kind, &id)) return;
     job_begin(JOB_SAVE, "a save", 0);
-    SaveState s = backup(id, rel, &t);
-    g.cancel = false; job_end(s == SAVE_OK || s == SAVE_EMPTY);
-    if (s == SAVE_NONE) { fail(r, 404, "That title has no save data."); return; }
-    if (s == SAVE_ERROR) { if (t.why) fail(r, 500, "The save could not be backed up. %s", t.why); else fail(r, 500, "The save could not be backed up. The 3DS would not open it (error %08lX).", (unsigned long)(uint32_t)pl_save_code); return; }
+    SaveState s = backup(kind, id, rel, &t);
+    g.cancel = false; job_end(s != SAVE_ERROR && s != SAVE_NONE);
+    if (s == SAVE_NONE) { fail(r, 404, kind == FROM_EXTRA ? "That title has no save data outside its save." : "That title has no save data."); return; }
+    if (s == SAVE_ERROR) { if (t.why) fail(r, 500, "The save could not be backed up. %s", t.why); else fail(r, 500, "The save could not be backed up. The 3DS would not open it (error %08lX; as a Game Boy Advance save %08lX).", (unsigned long)(uint32_t)pl_save_code, (unsigned long)(uint32_t)(kind == FROM_SD ? s_gba : 0)); return; }
     note(s == SAVE_EMPTY ? "That save is empty" : "Backed up a save");
-    Buf b = {0}; put(&b, "{\"ok\":true,\"path\":\"%s\",\"files\":%d,\"bytes\":%llu}", rel, t.files, (unsigned long long)t.bytes); reply_buf(r, &b);
+    Buf b = {0}; put(&b, "{\"ok\":true,\"path\":\"%s\",\"files\":%d,\"bytes\":%llu,\"raw\":%s,\"id\":\"%016llx\"}", rel, t.files, (unsigned long long)t.bytes, s == SAVE_RAW ? "true" : "false", (unsigned long long)id); reply_buf(r, &b);
 }
 
 static void do_restore(Req *r)
 {
-    uint64_t id; char rel[PATH_MAX_], full[PATH_MAX_], root[64], old[PATH_MAX_] = "", into[PATH_MAX_]; Tally t = {0}; struct stat st;
-    if (!take_title(r, &id) || !take_path(r, "path", rel, full)) return;
+    SaveKind kind; uint64_t id; char rel[PATH_MAX_], full[PATH_MAX_], root[64], old[PATH_MAX_] = "", into[PATH_MAX_]; Tally t = {0}; struct stat st;
+    if (!take_title(r, &kind, &id) || !take_path(r, "path", rel, full)) return;
     if (within(rel, APP_DIR) || stat(full, &st) || !S_ISDIR(st.st_mode)) { fail(r, 404, "There is no backup folder %s.", rel); return; }
+    size_t n = strlen(rel); bool extra = n > 6 && strstr(base(rel), "-extra");
+    if (extra != (kind == FROM_EXTRA)) { fail(r, 400, "That backup is the other kind of game data, so nothing was changed."); return; }
     walk(full, NULL, 0, 0, &t);
     if (t.why || !t.files) { fail(r, 400, "That folder has no save files in it, so nothing was changed."); return; }
     job_begin(JOB_SAVE, "a save", t.files);
-    SaveState s = backup(id, old, &t); const char *why = NULL;
+    SaveState s = backup(kind, id, old, &t); const char *why = NULL;
     if (s == SAVE_NONE) why = "Start the game once first, so it makes a save to restore into.";
+    else if (s == SAVE_RAW) why = "Game Boy Advance saves can be backed up but not put back.";
     else if (s == SAVE_ERROR) why = "The current save could not be backed up first, so nothing was changed.";
-    else if (pl_save_open(id, root) != SAVE_OK) why = "The 3DS would not open the save.";
+    else if (pl_save_open(kind, id, root) != SAVE_OK) why = "The 3DS would not open the save.";
     else {
         memset(&t, 0, sizeof t);
         snprintf(into, sizeof into, "%s", root); walk(into, NULL, 1, 0, &t);
-        if (!t.why) { memset(&t, 0, sizeof t); snprintf(into, sizeof into, "%s", root); walk(full, into, 2, 0, &t); }
+        if (!t.why) { memset(&t, 0, sizeof t); snprintf(into, sizeof into, "%s", root); s_sized = kind == FROM_EXTRA; walk(full, into, 2, 0, &t); s_sized = false; }
         why = t.why;
-        if (!pl_save_close(id, !why) && !why) why = "The 3DS would not keep the restored save.";
+        if (!pl_save_close(kind, id, !why) && !why) why = "The 3DS would not keep the restored save.";
     }
     g.cancel = false; job_end(!why);
     if (why) { fail(r, 500, "%s%s%s", why, old[0] && s == SAVE_OK ? " The save from before is in " : "", s == SAVE_OK ? old : ""); return; }
@@ -905,16 +967,18 @@ static void do_restore(Req *r)
 
 static void do_uninstall(Req *r)
 {
-    uint64_t id; char rel[PATH_MAX_] = "", flag[4] = ""; Tally t = {0}; SaveState s = SAVE_NONE;
-    if (!take_title(r, &id)) return;
+    SaveKind kind; uint64_t id; char rel[PATH_MAX_] = "", flag[4] = ""; Tally t = {0}; SaveState s = SAVE_NONE;
+    if (!take_title(r, &kind, &id)) return;
+    if (kind != FROM_SD) { fail(r, 400, "Only titles on the SD card can be uninstalled."); return; }
     if (id == APP_TITLE_ID) { fail(r, 403, "Pocket Post can't uninstall itself. Use FBI for that."); return; }
     param(r, "skip_backup", flag, sizeof flag);
     uint32_t high = id >> 32;
     job_begin(JOB_DELETE, "a title", 0);
-    if (strcmp(flag, "1") && (high == 0x00040000 || high == 0x00040002)) s = backup(id, rel, &t);
-    bool stop = s == SAVE_ERROR || s == SAVE_EMPTY; int32_t err = stop ? 0 : pl_uninstall(id);
+    if (strcmp(flag, "1") && (high == 0x00040000 || high == 0x00040002)) s = backup(FROM_SD, id, rel, &t);
+    bool stop = s == SAVE_ERROR || s == SAVE_RAW || s == SAVE_EMPTY; int32_t err = stop ? 0 : pl_uninstall(id);
     g.cancel = false; job_end(!stop && !err);
     if (s == SAVE_EMPTY) { fail(r, 409, "Its save came back empty, so it was not uninstalled. If the game was never saved that's normal: ask again with skip_backup turned on."); return; }
+    if (s == SAVE_RAW) { fail(r, 409, "Its save was copied to %s, but Pocket Post can't put Game Boy Advance saves back, so it was not uninstalled. Ask again with skip_backup turned on if that's fine.", rel); return; }
     if (s == SAVE_ERROR) { fail(r, 409, "Its save could not be backed up (%s), so it was not uninstalled. Ask again with skip_backup turned on to lose the save.", t.why ? t.why : "the 3DS would not open it"); return; }
     if (err) { fail(r, 500, "The 3DS refused to uninstall it (error 0x%08lX).", (unsigned long)(uint32_t)err); return; }
     note("Uninstalled a title");
@@ -946,6 +1010,8 @@ static void do_launch(Req *r)
     param(r, "id", id, sizeof id);
     uint64_t t = strtoull(id, &e, 16); uint32_t high = t >> 32;
     if (*e || strlen(id) != 16 || (high != 0x00040000 && high != 0x00040002) || !pl_title_installed(t)) { fail(r, 404, "That is not an installed game or app."); return; }
+    char note_[PATH_MAX_]; snprintf(note_, sizeof note_, "%s" APP_DIR "/launched.txt", pl_root());     // test builds with the helper library come back here when they close
+    FILE *f = fopen(note_, "w"); if (f) { fprintf(f, "%016llx", (unsigned long long)t); fclose(f); }
     reply(r, 200, "{\"ok\":true}", 11);
     pl_lock(); g.launch = t; pl_unlock();
 }
@@ -964,7 +1030,8 @@ static void serve(Req *r)
         { "POST", "/mkdir", do_mkdir }, { "POST", "/rename", do_rename }, { "GET", "/titles", do_titles },
         { "POST", "/install", do_install }, { "POST", "/launch", do_launch }, { "POST", "/delete", do_delete },
         { "POST", "/uninstall", do_uninstall }, { "POST", "/backup", do_backup }, { "POST", "/restore", do_restore },
-        { "GET", "/status", do_status }, { "POST", "/message", do_message } };
+        { "GET", "/status", do_status }, { "POST", "/message", do_message },
+        { "GET", "/card", do_card }, { "POST", "/update", do_update }, { "POST", "/speed", do_speed } };
     if (!read_request(r)) return;
     if (!strcmp(r->path, "/hello")) { Buf b = {0}; hello(&b); reply_buf(r, &b); return; }
     if (!strcmp(r->path, "/pair") && !strcmp(r->method, "POST")) { do_pair(r); return; }

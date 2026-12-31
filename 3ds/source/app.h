@@ -5,9 +5,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define APP_VERSION "0.2.3"
+#define APP_VERSION "0.3.0"
+#ifndef APP_PORT
 #define APP_PORT 4950
+#endif
 #define APP_TITLE_ID 0x000400000F3C3000ULL
+#define UPDATER_ID 0x000400000F3C3100ULL     // a helper that is only installed while updating
 #define APP_DIR "/3ds/PocketPost"
 #define SAVES_DIR "/3ds/PocketPost-saves"
 #define LOG_LINES 4
@@ -74,12 +77,17 @@ int32_t pl_install_write(uint64_t at, const void *data, uint32_t n);
 int32_t pl_install_finish(void);
 void pl_install_cancel(void);
 int32_t pl_uninstall(uint64_t id);
+int32_t pl_install_updater(void);            // it travels inside this app
+int pl_card(Title *out);                     // the game card slot: 0 empty, 1 a 3DS game, 2 a DS game, -1 unreadable
 
 // A title's save as a folder: root is what to put in front of "/".
-typedef enum { SAVE_OK, SAVE_NONE, SAVE_EMPTY, SAVE_ERROR } SaveState;     // EMPTY: it opens but holds no files
-SaveState pl_save_open(uint64_t id, char root[64]);
+typedef enum { FROM_SD, FROM_CARD, FROM_EXTRA } SaveKind;      // EXTRA: what some games keep outside their save
+typedef enum { SAVE_OK, SAVE_NONE, SAVE_EMPTY, SAVE_ERROR, SAVE_RAW } SaveState;     // EMPTY: it opens but holds no files. RAW: copied, but can't be put back
+SaveState pl_save_open(SaveKind kind, uint64_t id, char root[64]);
+bool pl_make_sized(const char *path, uint64_t size);           // extra data files can't grow, so they are made full size
+int32_t pl_gba_save(uint64_t id, const char *to, uint64_t *size);      // Game Boy Advance games keep theirs elsewhere
 extern int32_t pl_save_code;            // what the console said when a save would not open
-bool pl_save_close(uint64_t id, bool keep_changes);
+bool pl_save_close(SaveKind kind, uint64_t id, bool keep_changes);
 
 // ---- server.c ----
 void server_run(void);                      // until g.quit
