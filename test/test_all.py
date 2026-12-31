@@ -1,0 +1,332 @@
+"""Runs the PC connector against the 3DS app's real server code (host.exe) on a pretend SD card.
+usage: python test_all.py <host.exe>          (uses port 4950 on this PC only)"""
+import atexit
+import json
+import os
+import random
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+HOST = os.path.abspath(sys.argv.pop(1))
+BOX = Path(tempfile.mkdtemp(prefix="pocketpost-test-"))
+os.environ.update(POCKETPOST_CONFIG=str(BOX / "pair.json"), POCKETPOST_DOWNLOADS=str(BOX / "got"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "pc"))
+import pocket_post as pp  # noqa: E402
+
+DEV = BOX / "console"
+SD = DEV / "sd"
+GAME = 0x000400000F700100
+
+
+def cia(tid=GAME, content=300_000, other=None, cut=0):
+    up = lambda b: b + b"\0" * (-len(b) % 64)
+    tik = bytearray(0x350); tmd = bytearray(0xB64)
+    struct.pack_into(">I", tik, 0, 0x10004); struct.pack_into(">Q", tik, 0x140 + 0x9C, tid)
+    struct.pack_into(">I", tmd, 0, 0x10004); struct.pack_into(">Q", tmd, 0x140 + 0x4C, other or tid)
+    head = bytearray(0x2020)
+    struct.pack_into("<IHHIIIIQ", head, 0, 0x2020, 0, 0, 0xA00, len(tik), len(tmd), 0, content)
+    d = up(bytes(head)) + up(b"c" * 0xA00) + up(bytes(tik)) + up(bytes(tmd)) + random.Random(1).randbytes(content)
+    return d[:len(d) - cut]
+
+
+def start():
+    p = subprocess.Popen([HOST, "serve", str(DEV)], cwd=BOX)
+    atexit.register(p.kill)             # never leave it running, even if a test breaks
+    for _ in range(100):
+        if pp.is_pocketpost("127.0.0.1"):
+            return p
+        time.sleep(.05)
+    raise SystemExit("the test server did not start")
+
+
+def mark(name, on=True):
+    (DEV / name).write_text("x") if on else (DEV / name).unlink(missing_ok=True)
+
+
+class T(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        for d in ("sd/cias", "sd/luma/dumps/arm11", "sd/luma/screenshots", "sd/Nintendo 3DS/x", "titles", "saves"):
+            (DEV / d).mkdir(parents=True)
+        (SD / "boot.firm").write_bytes(b"firm")
+        (SD / "luma/config.ini").write_text("keep")
+        cls.p = start()
+        pp.locate = lambda cfg=None: "127.0.0.1"
+        cls.pair()
+
+    @classmethod
+    def pair(cls):
+        time.sleep(.1)
+        pp.pair_3ds((DEV / "code.txt").read_text(), "127.0.0.1")
+
+    @classmethod
+    def tearDownClass(cls):
+        mark("quit"); cls.p.wait(10); shutil.rmtree(BOX)
+
+    def tearDown(self):
+        for n in ("refuse", "no-overwrite", "no-threads", "full", "saves-broken", "press-b", "say-no"):
+            mark(n, False)
+
+    def no(self, words, fn, *a, **k):
+        with self.assertRaises(pp.Problem) as e:
+            fn(*a, **k)
+        self.assertIn(words, str(e.exception))
+
+    def file(self, name, data=b"hello"):
+        p = BOX / name; p.write_bytes(data); return str(p)
+
+    # ---- pairing and signatures
+    def test_pairing_wrong_code_and_no(self):
+        code = (DEV / "code.txt").read_text(); wrong = "000000" if code != "000000" else "111111"
+        for _ in range(5):
+            self.no("isn't the code", pp.pair_3ds, wrong, "127.0.0.1")
+        time.sleep(.1); self.assertNotEqual((DEV / "code.txt").read_text(), code)
+        mark("say-no"); self.no("not accepted", pp.pair_3ds, (DEV / "code.txt").read_text(), "127.0.0.1")
+        pp.status()
+
+    def test_pairing_maths_matches(self):
+        out = subprocess.run([HOST, "unit"], capture_output=True, text=True).stdout
+        points = [l.split()[1:] for l in out.splitlines() if l.startswith("point ")]
+        self.assertEqual(len(points), 200); self.assertIn("unit checks passed", out)
+        for code, p in points: self.assertEqual(pp.code_point(code).hex(), p)
+
+    def test_pairing_never_sends_the_key(self):
+        old = pp.load(); seen = []; send, make = socket.socket.sendall, socket.socket.makefile
+        class Tap:
+            def __init__(s, f): s.f = f
+            def readline(s, *a): b = s.f.readline(*a); seen.append(b); return b
+            def read(s, *a): b = s.f.read(*a); seen.append(b); return b
+            def __getattr__(s, n): return getattr(s.f, n)
+        def spy(s, d, *a): seen.append(bytes(d)); return send(s, d, *a)
+        socket.socket.sendall, socket.socket.makefile = spy, lambda s, *a, **k: Tap(make(s, *a, **k))
+        code = (DEV / "code.txt").read_text()
+        try: pp.pair_3ds(code, "127.0.0.1")
+        finally: socket.socket.sendall, socket.socket.makefile = send, make
+        heard = b"".join(seen); self.assertIn(b"proof", heard); self.assertIn(pp.load()["id"].encode(), heard)
+        self.assertNotIn(pp.load()["key"].encode(), heard); self.assertNotIn(b"code=", heard); self.assertNotEqual(old["key"], pp.load()["key"])
+        pp.status()
+
+    def test_pairing_abuse(self):
+        ask = lambda **q: pp.request("127.0.0.1", "POST", "/pair", q)
+        self.no("start again", ask, proof="00" * 32, name="x")
+        self.no("not valid", ask, y="00" * 32)
+        self.no("older than", ask, code="123456", name="x")
+        ask(y=pp.x25519(b"k" * 32, pp.code_point("1")).hex())
+        self.no("isn't the code", ask, proof="00" * 32, name="x"); self.no("start again", ask, proof="00" * 32, name="x")
+        cfg = pp.load(); real = pp.request
+        def fake(a, m, path, q=None, **k):
+            r = real(a, m, path, q, **k)
+            return dict(r, proof="00" * 32) if "proof" in r else r
+        pp.request = fake
+        try: time.sleep(.1); self.no("Something other", pp.pair_3ds, (DEV / "code.txt").read_text(), "127.0.0.1")
+        finally: pp.request = real
+        self.assertEqual({k: cfg[k] for k in ("id", "key")}, {k: pp.load()[k] for k in ("id", "key")}); pp.status()
+
+    def raw(self, text):
+        with socket.create_connection(("127.0.0.1", 4950), 5) as s:
+            s.settimeout(8); s.sendall(text); out = b""
+            while True:
+                try: b = s.recv(4096)
+                except OSError: break
+                if not b: break
+                out += b
+            return out
+
+    def test_unsigned_forged_and_replayed(self):
+        self.assertIn(b" 401 ", self.raw(b"POST /delete?path=/cias HTTP/1.1\r\n\r\n"))
+        self.assertTrue((SD / "cias").exists())
+        sent = []; real = socket.socket.sendall
+        def spy(s, d, *a): sent.append(bytes(d)); return real(s, d, *a)
+        socket.socket.sendall = spy
+        try: pp.make_folder("/once")
+        finally: socket.socket.sendall = real
+        req = next(d for d in sent if b"/mkdir" in d)
+        (SD / "once").rmdir()
+        self.assertIn(b" 401 ", self.raw(req)); self.assertFalse((SD / "once").exists())
+        cfg = pp.load(); cfg["_count"] = 1 << 60
+        bad = dict(cfg, key="00" * 32)
+        self.no("doesn't recognise", pp.request, "127.0.0.1", "GET", "/status", pairing=bad)
+
+    def test_replay_after_restart(self):
+        sent = []; real = socket.socket.sendall
+        def spy(s, d, *a): sent.append(bytes(d)); return real(s, d, *a)
+        socket.socket.sendall = spy
+        try: pp.make_folder("/restart")
+        finally: socket.socket.sendall = real
+        req = next(d for d in sent if b"/mkdir" in d); (SD / "restart").rmdir()
+        mark("quit"); type(self).p.wait(10); mark("quit", False); type(self).p = start()
+        self.assertIn(b" 401 ", self.raw(req)); self.assertFalse((SD / "restart").exists())
+        self.assertIn("Battery 84%", pp.status())       # the pairing itself survives
+
+    def test_rubbish_requests(self):
+        for t in (b"\r\n\r\n", b"GET\r\n\r\n", b"GET " + b"a" * 5000, b"GET /files?path=%zz HTTP/1.1\r\nContent-Length: -4\r\n\r\n", b"\0" * 100 + b"\r\n\r\n"):
+            self.raw(t)
+        pp.status()
+
+    # ---- files
+    def test_files_round_trip(self):
+        data = random.Random(2).randbytes(3_000_001)
+        pp.upload_file(self.file("a.bin", data), "/cias/été & co.bin")
+        self.assertIn("été & co.bin  (3.0 MB)", pp.list_files("/cias"))
+        got = pp.download_file("/cias/été & co.bin").removeprefix("Saved to ")
+        self.assertEqual(Path(got).read_bytes(), data)
+        self.no("already exists on the PC", pp.download_file, "/cias/été & co.bin", got)
+        self.assertIn("(2)", pp.download_file("/cias/été & co.bin"))
+        self.no("already exists", pp.upload_file, self.file("b.bin", b"new"), "/cias/été & co.bin")
+        self.assertEqual((SD / "cias" / "été & co.bin".encode().decode("mbcs")).stat().st_size, len(data))
+        pp.upload_file(self.file("b.bin", b"new"), "/cias/été & co.bin", True)
+        self.assertEqual((SD / "cias" / "été & co.bin".encode().decode("mbcs")).read_bytes(), b"new")
+        pp.move_file("/cias/été & co.bin", "/cias/moved.bin"); self.assertIn("/cias/moved.bin", pp.search_files("MOVED"))
+        self.no("folder", pp.upload_file, self.file("b.bin"), "/nowhere/x")
+        self.assertFalse((SD / "3ds/PocketPost/incoming.part").exists())
+        pp.upload_file(self.file("empty", b""), "/cias/empty"); pp.delete_file("/cias/empty")
+
+    def test_many_files_page(self):
+        d = SD / "many"; d.mkdir()
+        for i in range(451): (d / f"f{i}").touch()
+        self.assertIn("451 items", pp.list_files("/many")); self.assertEqual(len(set(pp.list_files("/many").splitlines())), 452)
+        self.no("451 files", pp.delete_file, "/many"); self.assertTrue((d / "f450").exists())
+        self.assertIn("451 files", pp.delete_file("/many", True)); self.assertFalse(d.exists())
+
+    def test_protected(self):
+        for p in ("/boot.firm", "/BOOT.FIRM", "/luma", "/luma/config.ini", "/Nintendo 3DS", "/NINTEN~1", "/", "/3ds", "/3ds/PocketPost/pairs.txt"):
+            self.no("protected", pp.delete_file, p, True)
+            self.no("protected", pp.upload_file, self.file("x"), p, True)
+            if p != "/": self.no("protected", pp.move_file, p, "/gone")
+        self.no("full SD card path", pp.delete_file, "/cias/../boot.firm")
+        self.no("never sent", pp.download_file, "/3ds/PocketPost/pairs.txt")
+        self.assertEqual((SD / "boot.firm").read_bytes(), b"firm"); self.assertTrue((SD / "luma/config.ini").exists())
+
+    def test_full_card(self):
+        mark("full"); self.no("free space", pp.upload_file, self.file("x"), "/cias/full"); self.no("free space", pp.install_cia, self.file("g.cia", cia()))
+
+    # ---- titles
+    def tid(self, n): return f"{GAME + n * 256:016x}"
+    def have(self, n): return (DEV / "titles" / self.tid(n)).exists()
+    def save(self, n, **files):
+        d = DEV / "saves" / self.tid(n); d.mkdir(exist_ok=True)
+        for k, v in files.items(): (d / k).write_text(v)
+        return d
+
+    def test_install(self):
+        f = self.file("g.cia", cia(GAME + 256))
+        self.assertIn(self.tid(1), pp.install_cia(f)); self.assertTrue(self.have(1))
+        self.assertEqual((DEV / "titles" / self.tid(1)).read_bytes(), Path(f).read_bytes())
+        self.no("already installed", pp.install_cia, f); self.assertIn("over the old", pp.install_cia(f, True))
+        shutil.copy(f, SD / "cias/sd.cia"); self.assertIn("over the old", pp.install_from_sd("/cias/sd.cia", True))
+        self.assertIn('Café "Test"', pp.list_titles(self.tid(1)))
+        pp.install_and_launch(f); time.sleep(.2); self.assertEqual((DEV / "launched.txt").read_text(), self.tid(1))
+
+    def test_replace_when_overwriting_is_refused(self):
+        f = self.file("r.cia", cia(GAME + 7 * 256, 900_000)); pp.install_cia(f); self.save(7, main="mine")
+        mark("no-overwrite"); said = pp.install_cia(f, True); self.assertTrue(self.have(7)); self.assertIn("removed first", said)
+        self.assertEqual((SD / said.split(" in ")[-1][1:].rstrip(".") / "main").read_text(), "mine")
+        self.assertEqual((DEV / "titles" / self.tid(7)).read_bytes(), Path(f).read_bytes())
+        mark("saves-broken"); self.no("nothing was changed", pp.install_cia, f, True); self.assertTrue(self.have(7))
+        mark("saves-broken", False); mark("no-overwrite", False); mark("refuse")
+        self.no("while writing", pp.install_cia, f, True); self.assertTrue(self.have(7))     # overwriting keeps the old one
+
+    def test_empty_save_is_not_a_backup(self):
+        pp.install_cia(self.file("e.cia", cia(GAME + 9 * 256, 900_000))); self.save(9, x="1")
+        for f in (DEV / "saves" / self.tid(9)).iterdir(): f.unlink()
+        self.assertIn("nothing was backed up", pp.backup_save(self.tid(9)))
+        self.assertIn("no backups", pp.list_save_backups(self.tid(9)))
+        self.no("not uninstalled", pp.uninstall_title, self.tid(9)); self.assertTrue(self.have(9))
+        pp.uninstall_title(self.tid(9), True); self.assertFalse(self.have(9))
+
+    def test_without_helper_thread(self):
+        mark("no-threads"); f = self.file("t.cia", cia(GAME + 8 * 256, 1_000_003)); pp.install_cia(f)
+        self.assertEqual((DEV / "titles" / self.tid(8)).read_bytes(), Path(f).read_bytes())
+
+    def test_install_refusals(self):
+        self.no("system title", pp.install_cia, self.file("s.cia", cia(0x0004013000001502)))
+        self.no("system title", pp.install_cia, self.file("s.cia", cia(0x0004001000021000)))
+        self.no("different titles", pp.install_cia, self.file("s.cia", cia(GAME, other=0x0004013000001502)))
+        self.no("replace itself", pp.install_cia, self.file("s.cia", cia(0x000400000F3C3000)))
+        self.no("complete CIA", pp.install_cia, self.file("s.cia", cia(GAME + 512, cut=1000)))
+        self.no("complete CIA", pp.install_cia, self.file("s.cia", b"x" * 900_000))
+        mark("refuse"); self.no("0xD8E083FC", pp.install_cia, self.file("s.cia", cia(GAME + 512, 5_000_000))); mark("refuse", False)
+        mark("press-b"); self.no("Stopped on the 3DS", pp.install_cia, self.file("s.cia", cia(GAME + 512, 60_000_000)))
+        self.assertFalse(self.have(2)); self.assertFalse((DEV / "cia.tmp").exists())
+
+    def test_dropped_install(self):
+        cfg = pp.load(); d = cia(GAME + 768, 4_000_000)
+        class Short:
+            n = 0
+            def read(self, k):
+                Short.n += 1
+                if Short.n > 3: raise KeyboardInterrupt
+                return d[:k]
+        with self.assertRaises(KeyboardInterrupt):
+            pp.request("127.0.0.1", "POST", "/install", {"name": "x"}, pairing=cfg, body=Short(), size=len(d))
+        pp.store(cfg); time.sleep(.5); pp.status()
+        self.assertFalse(self.have(3)); self.assertFalse((DEV / "cia.tmp").exists())
+
+    def test_saves(self):
+        (DEV / "titles" / self.tid(4)).touch(); d = self.save(4, main="one"); (d / "sub").mkdir(); (d / "sub/x").write_text("deep")
+        pp.backup_save(self.tid(4)); first = pp.list_save_backups(self.tid(4)).splitlines()[0]
+        self.assertEqual((SD / first[1:] / "sub/x").read_text(), "deep")
+        self.save(4, main="two", extra="junk")
+        said = pp.restore_save(self.tid(4), first)
+        self.assertEqual((d / "main").read_text(), "one"); self.assertFalse((d / "extra").exists())
+        self.assertEqual((SD / said.split(" in ")[-1][1:] / "main").read_text(), "two")
+        self.no("no backup folder", pp.restore_save, self.tid(4), "/3ds/PocketPost-saves/none")
+        (SD / "hollow").mkdir(); self.no("no save files", pp.restore_save, self.tid(4), "/hollow"); self.assertEqual((d / "main").read_text(), "one")
+
+    def test_uninstall(self):
+        (DEV / "titles" / self.tid(5)).touch(); self.save(5, main="precious")
+        mark("saves-broken"); self.no("not uninstalled", pp.uninstall_title, self.tid(5)); self.assertTrue(self.have(5)); mark("saves-broken", False)
+        said = pp.uninstall_title(self.tid(5)); self.assertFalse(self.have(5))
+        self.assertEqual((SD / said.split(" in ")[-1][1:] / "main").read_text(), "precious")
+        (DEV / "titles" / self.tid(6)).touch(); self.assertIn("no save", pp.uninstall_title(self.tid(6)))
+        (DEV / "titles/0004013000001502").touch(); self.no("system title", pp.uninstall_title, "0004013000001502")
+        (DEV / "titles/000400000f3c3000").touch(); self.no("uninstall itself", pp.uninstall_title, "000400000f3c3000")
+        self.no("not installed", pp.uninstall_title, self.tid(60))
+
+    # ---- extras
+    def test_patches(self):
+        src = BOX / "patch"; (src / "romfs/a").mkdir(parents=True); (src / "code.ips").write_bytes(b"PATCH"); (src / "romfs/a/b.bin").write_bytes(b"b")
+        pp.add_patch(self.tid(1), str(src)); self.assertEqual((SD / "luma/titles" / self.tid(1).upper() / "romfs/a/b.bin").read_bytes(), b"b")
+        self.no("already exists", pp.add_patch, self.tid(1), str(src)); pp.add_patch(self.tid(1), str(src), True)
+        self.assertEqual(pp.list_patches(), self.tid(1).upper()); pp.remove_patch(self.tid(1)); self.assertEqual(pp.list_patches(), "There are no game patches.")
+
+    def test_screenshots(self):
+        w, h = 5, 2; row = bytes(range(15)) + b"\0"
+        bmp = b"BM" + struct.pack("<IHHI", 54 + 32, 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, w, h, 1, 24, 0, 32, 0, 0, 0, 0) + row * 2
+        (SD / "luma/screenshots/shot_9.bmp").write_bytes(bmp); (SD / "luma/screenshots/shot_10.bmp").write_bytes(bmp)
+        r = pp.screenshots(1); self.assertIn("shot_10", r[0]); self.assertTrue(r[1]["png"].startswith(b"\x89PNG")); self.assertEqual(len(pp.content(r)), 2)
+
+    def test_crash(self):
+        self.assertIn("no crash dumps", pp.latest_crash())
+        regs = struct.pack("<20I", *range(0x100000, 0x100014)); extra = b"wander\0\0" + struct.pack("<Q", GAME)
+        d = struct.pack("<2I", 0xDEADC0DE, 0xDEADCAFE) + struct.pack("<HHHHI", 2, 1, 11, 1, 3) + struct.pack("<5I", 40 + 80 + 8 + 16, 80, 8, 0, 16) + regs + b"\0" * 8 + extra
+        (SD / "luma/dumps/arm11/crash_dump_00000002.dmp").write_bytes(d)
+        t = pp.latest_crash(); self.assertIn("data abort", t); self.assertIn("wander", t); self.assertIn(f"{GAME:016x}", t); self.assertIn("core 1", t)
+        self.assertIsNone(pp.read_crash(d[:60]))
+
+    def test_message(self):
+        pp.send_message("Hi! 100% cute & cosy"); self.no("1 to 160", pp.send_message, "é" * 100)
+
+    def test_mcp(self):
+        msgs = [{"id": 1, "method": "initialize", "params": {}}, {"method": "notifications/initialized"}, {"id": 2, "method": "tools/list"},
+                {"id": 3, "method": "tools/call", "params": {"name": "delete_file", "arguments": {"path": "/boot.firm", "contents": "yes"}}},
+                {"id": 4, "method": "nope"}, {"id": 5, "method": "tools/call", "params": {"name": "delete_file", "arguments": {}}}]
+        p = subprocess.run([sys.executable, pp.__file__], input="junk\n" + "\n".join(map(json.dumps, msgs)) + "\n", capture_output=True, text=True, encoding="utf-8", timeout=20)
+        r = {m["id"]: m for m in map(json.loads, p.stdout.splitlines())}
+        self.assertEqual(set(r), {1, 2, 3, 4, 5}); self.assertEqual(len(r[2]["result"]["tools"]), len(pp.TOOLS))
+        self.assertTrue(r[3]["result"]["isError"]); self.assertIn("true or false", r[3]["result"]["content"][0]["text"]); self.assertIn("error", r[4]); self.assertTrue(r[5]["result"]["isError"])
+
+    def test_discovery(self):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3); s.sendto(b"POCKETPOST?", ("127.0.0.1", 4950))
+        self.assertEqual(s.recvfrom(64)[0], b"POCKETPOST!"); s.close()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

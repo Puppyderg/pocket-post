@@ -1,0 +1,107 @@
+// Pocket Post: state shared by the network thread and the screens, and the
+// platform functions each build supplies (main.c on the console, test/host.c on a PC).
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define APP_VERSION "0.2.0"
+#define APP_PORT 4950
+#define APP_TITLE_ID 0x000400000F3C3000ULL
+#define APP_DIR "/3ds/PocketPost"
+#define SAVES_DIR "/3ds/PocketPost-saves"
+#define LOG_LINES 4
+#define MAX_PAIRS 8
+
+typedef enum { JOB_NONE, JOB_INSTALL, JOB_RECEIVE, JOB_SEND, JOB_SAVE, JOB_DELETE } JobKind;
+typedef enum { ASK_NONE, ASK_WAITING, ASK_YES, ASK_NO } AskState;
+
+typedef struct {
+    bool online;                // Wi-Fi up and listening
+    char ip[16];
+    char code[7];               // pairing code on the bottom screen
+    int pairs;                  // how many PCs are paired
+
+    AskState ask;               // a PC with the right code is waiting for A or B
+    char ask_name[32];
+
+    JobKind job;
+    char job_name[64];
+    uint64_t job_done, job_total, job_start;
+    bool cancel;                // B pressed during a transfer
+
+    uint64_t last_contact;      // last accepted request, 0 = none yet
+    uint64_t happy_at, sad_at;  // when something last worked or failed
+    char log[LOG_LINES][64];    // newest first
+
+    char message[161];          // a note from the PC, until A is pressed
+    uint64_t message_at;
+
+    bool want_new_code, want_forget;
+    uint64_t launch;            // title to start after closing, 0 = none
+    bool quit;
+} Shared;
+
+extern Shared g;
+
+// ---- supplied by the platform ----
+void pl_lock(void);
+void pl_unlock(void);
+uint64_t pl_ms(void);
+void pl_sleep(int ms);
+void *pl_task(void (*run)(void *), void *arg);   // a helper thread; NULL if there is none to be had
+void pl_task_wait(void *task);
+bool pl_random(void *out, size_t n);
+const char *pl_root(void);                  // prefix for SD paths, e.g. "sdmc:"
+bool pl_net_ready(char ip[16]);
+uint64_t pl_free_space(void);
+uint64_t pl_total_space(void);
+void pl_battery(int *percent, bool *charging);   // percent -1 if unknown
+
+typedef struct {
+    uint64_t id, size;
+    uint16_t version;
+    char name[128], publisher[96], code[17];
+    uint32_t name_error;        // why the name is blank, 0 if it isn't
+} Title;
+int pl_title_count(void);                   // SD titles only; loads the list, <0 on error
+bool pl_title(int i, Title *out);
+bool pl_title_installed(uint64_t id);
+
+// Install to the SD card. Every call returns 0 or a console error number.
+int32_t pl_install_begin(bool over);         // over: replace a title that is already there
+int32_t pl_install_write(uint64_t at, const void *data, uint32_t n);
+int32_t pl_install_finish(void);
+void pl_install_cancel(void);
+int32_t pl_uninstall(uint64_t id);
+
+// A title's save as a folder: root is what to put in front of "/".
+typedef enum { SAVE_OK, SAVE_NONE, SAVE_EMPTY, SAVE_ERROR } SaveState;     // EMPTY: it opens but holds no files
+SaveState pl_save_open(uint64_t id, char root[64]);
+bool pl_save_close(uint64_t id, bool keep_changes);
+
+// ---- server.c ----
+void server_run(void);                      // until g.quit
+bool path_ok(const char *p);
+bool path_protected(const char *p);
+bool title_allowed(uint64_t id);
+const char *cia_check(const uint8_t *d, size_t n, uint64_t total, uint64_t *id);
+
+// ---- sha256.c ----
+void hmac_sha256(const uint8_t *key, size_t kn, const uint8_t *msg, size_t n, uint8_t out[32]);
+
+// ---- pake.c ----
+bool x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t point[32]);     // false if the result is useless
+void pake_point(const char *code, uint8_t out[32]);
+
+// ---- ui.c ----
+void ui_top(uint64_t now, float eye);       // eye: -1..1 for 3D, 0 for flat
+void ui_bottom(uint64_t now);
+
+// ---- drawing, supplied by the platform ----
+enum { SPR_IDLE = 0, SPR_SLEEP = 8, SPR_WAVE = 17, SPR_JOG = 25, SPR_CHEER = 33, SPR_WORRY = 41, SPR_PARCEL = 50 };
+enum { AL_LEFT, AL_CENTER, AL_RIGHT };
+void gfx_rect(float x, float y, float w, float h, uint32_t rgba);   // 0xRRGGBBAA
+void gfx_sprite(int id, float x, float y, float scale);
+void gfx_scene(int frame);
+void gfx_text(const char *s, float x, float y, float scale, uint32_t rgba, int align, float max_w);

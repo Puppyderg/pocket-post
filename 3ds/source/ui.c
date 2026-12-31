@@ -1,0 +1,204 @@
+// Both screens. Only talks to the gfx_ functions, so the same code draws the PC previews.
+// Art is drawn at exactly 2x, so its pixels stay square.
+#include "app.h"
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#define INK    0x3B2A4AFF
+#define SOFT   0x7A6684FF
+#define PAPER  0xFFF6E3FF
+#define EDGE   0xE3CBA8FF
+#define NIGHT  0x2C2148FF
+#define TEAL   0x2F7F83FF
+#define TEAL_D 0x1F5A63FF
+#define RED    0xD9534AFF
+#define GOLD   0xF6C65BFF
+#define WHITE  0xFFFFFFFF
+
+typedef enum { MOOD_IDLE, MOOD_SLEEP, MOOD_WAVE, MOOD_JOG, MOOD_CHEER, MOOD_WORRY } Mood;
+
+static bool since(uint64_t now, uint64_t at, uint64_t ms) { return at && now >= at && now - at < ms; }
+
+static Mood mood(uint64_t now)
+{
+    if (g.ask == ASK_WAITING) return MOOD_WAVE;
+    if (g.job == JOB_NONE && since(now, g.message_at, 5000)) return MOOD_WAVE;
+    if (g.job != JOB_NONE) return MOOD_JOG;
+    if (since(now, g.sad_at, 6000) || !g.online) return MOOD_WORRY;
+    if (since(now, g.happy_at, 4000)) return MOOD_CHEER;
+    if (since(now, g.last_contact, 60000)) return MOOD_IDLE;
+    return g.pairs ? MOOD_SLEEP : MOOD_IDLE;
+}
+
+static int bounce(int t, int first, int last)       // first..last..first
+{
+    int n = last - first, k = t % (2 * n);
+    return first + (k <= n ? k : 2 * n - k);
+}
+
+static void box(float x, float y, float w, float h, uint32_t c)     // chunky pixel corners
+{
+    gfx_rect(x + 4, y, w - 8, 2, c); gfx_rect(x + 2, y + 2, w - 4, 2, c);
+    gfx_rect(x, y + 4, w, h - 8, c);
+    gfx_rect(x + 2, y + h - 4, w - 4, 2, c); gfx_rect(x + 4, y + h - 2, w - 8, 2, c);
+}
+
+static void card(float x, float y, float w, float h)
+{
+    box(x, y + 2, w, h, 0x00000040); box(x, y, w, h, EDGE); box(x + 2, y + 2, w - 4, h - 4, PAPER);
+}
+
+void ui_top(uint64_t now, float eye)
+{
+    static Mood was; static uint64_t from;
+    Mood m = mood(now);
+    if (m != was) { was = m; from = now; }
+    int t = (now - from) / 130, f = SPR_IDLE;
+    char say[96];
+
+    // The smoke plays through, then the scene rests a moment.
+    gfx_scene((now / 200) % 8);
+
+    for (int i = 0; i < 9; i++) {       // fireflies
+        float a = now / 1000.0f + i * 2.1f;
+        int x = 20 + i * 43 + (int)(sinf(a * .6f) * 14), y = 128 + (i * 37) % 60 + (int)(cosf(a * .8f) * 10);
+        float glow = sinf(a * 1.7f);
+        if (glow > 0) { gfx_rect((x & ~1) - 2 + eye * 2, (y & ~1) - 2, 6, 6, 0xFFE98A00 | (int)(glow * 70)); gfx_rect((x & ~1) + eye * 2, y & ~1, 2, 2, 0xFFF6B000 | (int)(glow * 255)); }
+    }
+
+    switch (m) {
+    case MOOD_IDLE:
+        f = SPR_IDLE + ((t % 26) < 8 ? t % 26 : 0);
+        snprintf(say, sizeof say, g.pairs ? "Ready for the next delivery!" : "Hi! Type my code on your PC.");
+        break;
+    case MOOD_SLEEP:
+        f = t < 8 ? SPR_SLEEP + t / 2 : bounce(t / 4, SPR_SLEEP + 4, SPR_SLEEP + 7);
+        say[0] = 0; break;
+    case MOOD_WAVE: f = SPR_WAVE + t % 8; snprintf(say, sizeof say, g.ask == ASK_WAITING ? "Someone's at the door!" : "You've got mail!"); break;
+    case MOOD_JOG:
+        f = SPR_JOG + (int)((now - from) / 90) % 8;
+        snprintf(say, sizeof say, g.job == JOB_INSTALL ? "Installing. Almost like magic!" : g.job == JOB_SEND ? "Off to your PC it goes!" : g.job == JOB_SAVE ? "Careful with this one..." : g.job == JOB_DELETE ? "Tidying up!" : "Parcel coming in!");
+        break;
+    case MOOD_CHEER: f = SPR_CHEER + t % 8; snprintf(say, sizeof say, "Delivered!"); break;
+    default:
+        f = t < 4 ? SPR_WORRY + t : bounce(t / 2, SPR_WORRY + 4, SPR_WORRY + 8);
+        snprintf(say, sizeof say, g.online ? "Oh no, that one didn't work." : "I can't find the Wi-Fi..."); break;
+    }
+
+    // Parcels hop along the path: towards the hut when they arrive, away when they leave.
+    if (m == MOOD_JOG) for (int i = 0; i < 4; i++) {
+        float p = fmodf((now - from) / 3600.0f + i * .25f, 1.0f);
+        float x = g.job == JOB_SEND || g.job == JOB_DELETE ? 80 + p * 330 : 410 - p * 330;
+        float y = 134 - fabsf(sinf(p * 22.0f)) * 16;
+        gfx_rect(((int)x & ~1) + 14 + eye * 2, 184, 36, 4, 0x00000050);
+        gfx_sprite(SPR_PARCEL, ((int)x & ~1) + eye * 2, (int)y & ~1, 2);
+    }
+
+    float mx = 196;
+    gfx_rect(mx + 26 + eye * 2.5f, 188, 76, 6, 0x00000050);
+    gfx_sprite(f, mx + eye * 2.5f, 70, 2);
+
+    if (m == MOOD_SLEEP) for (int i = 0; i < 3; i++) {
+        float p = fmodf(now / 2600.0f + i / 3.0f, 1.0f);
+        gfx_text("z", mx + 98 + p * 34 + sinf(p * 9) * 4 + eye * 3, 84 - p * 50, .45f + p * .35f, 0xFFFFFF00 | (int)((1 - p) * 230), AL_LEFT, 0);
+    }
+    if (say[0]) {
+        float w = 240, x = 142 + eye * 3, y = 14 + ((now / 500) % 2) * 2;
+        box(x - 2, y - 2, w + 4, 38, INK); box(x, y, w, 34, PAPER);
+        gfx_rect(x + 110, y + 34, 12, 4, PAPER); gfx_rect(x + 114, y + 38, 8, 4, PAPER); gfx_rect(x + 118, y + 42, 4, 4, PAPER);
+        gfx_text(say, x + w / 2, y + 8, .56f, INK, AL_CENTER, w - 16);
+    }
+}
+
+static void size_text(char *out, size_t n, uint64_t v)
+{
+    if (v >= 1000000000ULL) snprintf(out, n, "%.2f GB", v / 1e9);
+    else if (v >= 1000000) snprintf(out, n, "%.1f MB", v / 1e6);
+    else snprintf(out, n, "%u KB", (unsigned)((v + 999) / 1000));
+}
+
+static void button(float x, float y, float w, const char *key, const char *what, uint32_t c)
+{
+    box(x, y + 2, w, 28, 0x00000040); box(x, y, w, 28, c);
+    box(x + 5, y + 4, 20, 20, PAPER); gfx_text(key, x + 15, y + 5, .55f, INK, AL_CENTER, 18);
+    gfx_text(what, x + 31, y + 5, .55f, WHITE, AL_LEFT, w - 36);
+}
+
+static void note_text(const char *s, float x, float y, float w)     // wraps by letters, up to four lines
+{
+    for (int line = 0; line < 4 && *s; line++) {
+        size_t n = strlen(s), cut = n;
+        if (n > 42) {
+            cut = 42;
+            while (cut && s[cut] != ' ') cut--;
+            if (!cut) for (cut = 42; cut && ((unsigned char)s[cut] & 0xC0) == 0x80; ) cut--;
+        }
+        char l[164]; snprintf(l, sizeof l, "%.*s", (int)cut, s);
+        gfx_text(l, x, y + line * 17, .5f, INK, AL_LEFT, w);
+        for (s += cut; *s == ' '; ) s++;
+    }
+}
+
+void ui_bottom(uint64_t now)
+{
+    char a[96], b[32], c[32];
+    gfx_rect(0, 0, 320, 240, NIGHT);
+    gfx_rect(0, 0, 320, 28, TEAL); gfx_rect(0, 28, 320, 2, TEAL_D);
+    gfx_text("Pocket Post", 10, 4, .62f, WHITE, AL_LEFT, 0);
+    snprintf(a, sizeof a, "%s", g.online ? g.ip : "No Wi-Fi");
+    gfx_text(a, 310, 6, .5f, g.online ? 0xD6F3E8FF : 0xFFD0C8FF, AL_RIGHT, 0);
+    for (int x = 0; x < 320; x += 32) { gfx_rect(x, 30, 16, 4, RED); gfx_rect(x + 16, 30, 16, 4, PAPER); }     // airmail edge
+
+    card(8, 42, 304, 82);
+    if (g.ask == ASK_WAITING) {
+        snprintf(a, sizeof a, "Let %s connect?", g.ask_name);
+        gfx_text(a, 160, 52, .62f, INK, AL_CENTER, 284);
+        button(24, 84, 130, "A", "Yes, let in", TEAL); button(166, 84, 130, "B", "No", RED);
+    } else if (g.job != JOB_NONE) {
+        uint64_t done = g.job_done, total = g.job_total, ms = now > g.job_start ? now - g.job_start : 0;
+        float p = total ? (float)((double)done / total) : 0; if (p > 1) p = 1;
+        snprintf(a, sizeof a, "%s %s", g.job == JOB_INSTALL ? "Installing" : g.job == JOB_SEND ? "Sending" : g.job == JOB_SAVE ? "Looking after" : g.job == JOB_DELETE ? "Clearing" : "Receiving", g.job_name);
+        gfx_text(a, 20, 50, .52f, INK, AL_LEFT, 280);
+        box(20, 78, 280, 14, EDGE); if (p > .04f) box(22, 80, 276 * p, 10, GOLD);
+        gfx_sprite(SPR_PARCEL, 20 + (int)(248 * p), 66, 1);
+        bool files = g.job == JOB_SAVE || g.job == JOB_DELETE;
+        size_text(b, sizeof b, done); size_text(c, sizeof c, total);
+        if (done == total && g.job == JOB_INSTALL) snprintf(a, sizeof a, "Finishing up...");
+        else if (files) snprintf(a, sizeof a, "%u files", (unsigned)done);
+        else snprintf(a, sizeof a, "%s of %s", b, c);
+        gfx_text(a, 20, 100, .46f, SOFT, AL_LEFT, 0);
+        if (!files && ms > 1500 && done < total) {
+            size_text(b, sizeof b, done * 1000 / ms); snprintf(a, sizeof a, "%s/s", b);
+            gfx_text(a, 300, 100, .46f, SOFT, AL_RIGHT, 0);
+        }
+    } else if (g.message[0]) {
+        note_text(g.message, 20, 50, 280);
+    } else {
+        gfx_text("Pairing code", 160, 47, .48f, SOFT, AL_CENTER, 0);
+        for (int i = 0; i < 6 && g.code[i]; i++) {      // six little stamps
+            float x = 35 + i * 42 + (i > 2 ? 4 : 0), y = 68; char d[2] = { g.code[i], 0 };
+            gfx_rect(x, y, 36, 44, i & 1 ? TEAL : RED);
+            for (int k = 0; k < 5; k++) { gfx_rect(x + 2 + k * 7, y, 4, 2, PAPER); gfx_rect(x + 2 + k * 7, y + 42, 4, 2, PAPER); }
+            gfx_rect(x + 4, y + 5, 28, 34, WHITE);
+            gfx_text(d, x + 18, y + 7, .95f, INK, AL_CENTER, 0);
+        }
+    }
+
+    card(8, 130, 304, 76);
+    if (!g.log[0][0]) {
+        gfx_text(g.pairs ? "No post yet today." : "Nothing here yet.", 160, 146, .52f, SOFT, AL_CENTER, 0);
+        gfx_text(g.pairs ? "Ask Claude to send something!" : "Pair your PC to get started.", 160, 166, .48f, SOFT, AL_CENTER, 0);
+    } else for (int i = 0; i < LOG_LINES; i++) if (g.log[i][0]) {
+        gfx_rect(20, 142 + i * 16, 4, 4, i ? EDGE : RED);
+        gfx_text(g.log[i], 30, 136 + i * 16, .46f, i ? SOFT : INK, AL_LEFT, 270);
+    }
+
+    if (g.job != JOB_NONE) gfx_text("B  Stop", 160, 215, .5f, 0xD8CBEFFF, AL_CENTER, 0);
+    else if (g.ask == ASK_NONE && g.message[0]) gfx_text("A  Thanks, little panda!", 160, 215, .5f, 0xD8CBEFFF, AL_CENTER, 0);
+    else if (g.ask == ASK_NONE) {
+        gfx_text("START  Close", 10, 215, .46f, 0xD8CBEFFF, AL_LEFT, 0);
+        gfx_text("X  New code", 166, 215, .46f, 0xD8CBEFFF, AL_CENTER, 0);
+        gfx_text("L+Y  Forget PCs", 310, 215, .46f, 0xD8CBEFFF, AL_RIGHT, 0);
+    }
+}

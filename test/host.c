@@ -1,0 +1,164 @@
+// Pocket Post's real server and screens on a PC, with a pretend console underneath.
+//   host serve <folder>     the server; <folder>/sd is the SD card, <folder>/titles and /saves the installed titles
+//   host unit               path, title and CIA rules
+//   host ui <scene> <ms>    draws both screens as ImageMagick commands
+#include "../3ds/source/app.h"
+#include <winsock2.h>
+#include <windows.h>
+#include <process.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <dirent.h>
+
+BOOLEAN NTAPI SystemFunction036(PVOID, ULONG);      // RtlGenRandom
+static CRITICAL_SECTION s_cs; static char s_dir[400], s_root[440]; static uint64_t s_clock;
+void pl_lock(void) { EnterCriticalSection(&s_cs); }
+void pl_unlock(void) { LeaveCriticalSection(&s_cs); }
+uint64_t pl_ms(void) { return s_clock ? s_clock : GetTickCount64() + 100000; }
+void pl_sleep(int ms) { Sleep(ms); }
+bool pl_random(void *o, size_t n) { return SystemFunction036(o, n); }
+const char *pl_root(void) { return s_root; }
+bool pl_net_ready(char ip[16]) { strcpy(ip, "127.0.0.1"); return true; }
+static bool flag(const char *n) { char p[460]; struct stat s; snprintf(p, sizeof p, "%s/%s", s_dir, n); return !stat(p, &s); }
+uint64_t pl_free_space(void) { return flag("full") ? 1000 : 8000000000ULL; }
+uint64_t pl_total_space(void) { return 32000000000ULL; }
+void pl_battery(int *p, bool *c) { *p = 84; *c = true; }
+
+static uint64_t s_ids[64]; static int s_n;
+int pl_title_count(void)
+{
+    char p[460]; snprintf(p, sizeof p, "%s/titles", s_dir); s_n = 0;
+    DIR *d = opendir(p); if (!d) return -1;
+    for (struct dirent *e; (e = readdir(d)) && s_n < 64; ) if (e->d_name[0] != '.') s_ids[s_n++] = strtoull(e->d_name, NULL, 16);
+    closedir(d); return s_n;
+}
+bool pl_title(int i, Title *t) { memset(t, 0, sizeof *t); t->id = s_ids[i]; t->size = 5000000; t->version = 1040; strcpy(t->name, "Caf\xC3\xA9 \"Test\""); strcpy(t->publisher, "Someone"); strcpy(t->code, "CTR-P-TEST"); return true; }
+bool pl_title_installed(uint64_t id) { char n[40]; snprintf(n, sizeof n, "titles/%016llx", (unsigned long long)id); return flag(n); }
+
+typedef struct { void (*run)(void *); void *arg; } Job;
+static unsigned __stdcall run_job(void *x) { Job j = *(Job *)x; free(x); j.run(j.arg); return 0; }
+void *pl_task(void (*run)(void *), void *arg) { if (flag("no-threads")) return NULL; Job *j = malloc(sizeof *j); j->run = run; j->arg = arg; return (void *)_beginthreadex(NULL, 0, run_job, j, 0, NULL); }
+void pl_task_wait(void *t) { WaitForSingleObject(t, INFINITE); CloseHandle(t); }
+
+static FILE *s_cia; static bool s_over;
+int32_t pl_install_begin(bool over) { if (over && flag("no-overwrite")) return (int32_t)0xC8E083FC; s_over = over; char p[460]; snprintf(p, sizeof p, "%s/cia.tmp", s_dir); s_cia = fopen(p, "wb"); return s_cia ? 0 : -1; }
+int32_t pl_install_write(uint64_t at, const void *d, uint32_t n) { if (flag("refuse") && at) return (int32_t)0xD8E083FC; return (uint64_t)ftell(s_cia) == at && fwrite(d, 1, n, s_cia) == n ? 0 : -1; }
+void pl_install_cancel(void) { char p[460]; fclose(s_cia); snprintf(p, sizeof p, "%s/cia.tmp", s_dir); remove(p); }
+int32_t pl_install_finish(void)
+{
+    static uint8_t b[262144]; char p[460], q[500]; uint64_t id = 0; fclose(s_cia);
+    snprintf(p, sizeof p, "%s/cia.tmp", s_dir); FILE *f = fopen(p, "rb"); size_t n = fread(b, 1, sizeof b, f); fclose(f);
+    if (cia_check(b, n, 1ULL << 40, &id)) return -1;
+    if (!s_over && pl_title_installed(id)) { remove(p); return (int32_t)0xC8E083FC; }       // as the real console answers
+    snprintf(q, sizeof q, "%s/titles/%016llx", s_dir, (unsigned long long)id); remove(q); return rename(p, q);
+}
+int32_t pl_uninstall(uint64_t id) { char q[500]; snprintf(q, sizeof q, "%s/titles/%016llx", s_dir, (unsigned long long)id); return remove(q); }
+
+// Changes only stick when kept, as on the console: work happens on a copy.
+static char s_save[460];
+SaveState pl_save_open(uint64_t id, char root[64])
+{
+    char c[1200]; snprintf(s_save, sizeof s_save, "saves/%016llx", (unsigned long long)id);
+    if (flag("saves-broken")) return SAVE_ERROR;
+    if (!flag(s_save)) return SAVE_NONE;
+    snprintf(c, sizeof c, "rmdir /s /q mount 2>nul & xcopy /e /i /q \"%s\\saves\\%016llx\" mount >nul", s_dir, (unsigned long long)id); system(c);
+    strcpy(root, "mount"); return SAVE_OK;
+}
+bool pl_save_close(uint64_t id, bool keep)
+{
+    char c[1600]; if (keep) { snprintf(c, sizeof c, "rmdir /s /q \"%s\\saves\\%016llx\" & xcopy /e /i /q mount \"%s\\saves\\%016llx\" >nul", s_dir, (unsigned long long)id, s_dir, (unsigned long long)id); system(c); }
+    system("rmdir /s /q mount"); return true;
+}
+
+// ---------------------------------------------------------------- screens
+static void rgba(uint32_t c) { printf("fill #%08X ", (unsigned)c); }
+void gfx_rect(float x, float y, float w, float h, uint32_t c) { if (w < 1 || h < 1) return; rgba(c); printf("rectangle %.0f,%.0f %.0f,%.0f\n", x, y, x + w - 1, y + h - 1); }
+void gfx_sprite(int id, float x, float y, float s) { printf("image over %.0f,%.0f 0,0 's%d_%d.png'\n", x, y, (int)s, id); }
+void gfx_scene(int f) { printf("image over 0,0 0,0 'scene%d.png'\n", f); }
+void gfx_text(const char *s, float x, float y, float k, uint32_t c, int al, float mw)
+{
+    (void)mw; rgba(c); printf("font-size %.1f text-anchor %s text %.0f,%.0f \"", k * 25, al == AL_LEFT ? "start" : al == AL_CENTER ? "middle" : "end", x, y + k * 23);
+    for (; *s; s++) { if (*s == '"' || *s == '\\') putchar('\\'); putchar(*s); }
+    puts("\"");
+}
+
+static void scene(const char *n)
+{
+    uint64_t t = s_clock;
+    g.online = true; strcpy(g.ip, "192.168.1.42"); strcpy(g.code, "407183"); g.pairs = 1;
+    if (!strcmp(n, "first")) g.pairs = 0;
+    else { strcpy(g.log[0], "Installed my-game.cia"); strcpy(g.log[1], "Received save-notes.txt"); strcpy(g.log[2], "Backed up a save"); strcpy(g.log[3], "Paired with MY-PC"); g.last_contact = t - 5000; }
+    if (!strcmp(n, "asleep")) g.last_contact = t - 90000;
+    if (!strcmp(n, "pair")) { g.ask = ASK_WAITING; strcpy(g.ask_name, "MY-PC"); }
+    if (!strcmp(n, "install")) { g.job = JOB_INSTALL; strcpy(g.job_name, "my-game.cia"); g.job_total = 48200000; g.job_done = 27500000; g.job_start = t - 21000; }
+    if (!strcmp(n, "done")) g.happy_at = t - 700;
+    if (!strcmp(n, "oops")) g.sad_at = t - 1500;
+    if (!strcmp(n, "mail")) { g.message_at = t - 900; strcpy(g.message, "The new build is on your console! Try the walk by the pond and tell me if it still stutters. Have fun, and don't forget to drink some water today."); }
+    if (!strcmp(n, "nowifi")) { g.online = false; g.ip[0] = 0; }
+}
+
+static int fails;
+static void ck(bool ok, const char *what) { if (!ok) { fails++; printf("FAIL %s\n", what); } }
+
+static int unit(void)
+{
+    static const char *const bad[] = { "", "a", "//", "/a/", "/a//b", "/..", "/a/../b", "/a/.", "/a.", "/a ", "/a\\b", "/a:b", "/a*", "/a\n" };
+    static const char *const good[] = { "/", "/a", "/a b/c.cia", "/caf\xC3\xA9", "/.hidden", "/a..b" };
+    static const char *const kept[] = { "/", "/boot.firm", "/BOOT.FIRM", "/Nintendo 3DS", "/nintendo 3ds/abc/x", "/NINTEN~1", "/luma", "/luma/config.ini", "/luma/payloads/x", "/luma/titles", "/luma/titles/../config.ini",
+        "/3ds", "/3ds/PocketPost", "/3ds/pocketpost/pairs.txt", "/gm9/x", "/boot.3dsx", "/luma/titles/A~1", "/luma/titlesx" };
+    static const char *const free_[] = { "/cias", "/cias/x.cia", "/3ds/app.3dsx", "/3ds/PocketPost-saves/a", "/luma/titles/0004", "/luma/dumps/arm11/a.dmp", "/boot.firm2", "/Nintendo 3DSx" };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) ck(!path_ok(bad[i]), bad[i]);
+    for (size_t i = 0; i < sizeof good / sizeof *good; i++) ck(path_ok(good[i]), good[i]);
+    for (size_t i = 0; i < sizeof kept / sizeof *kept; i++) ck(path_protected(kept[i]) || !path_ok(kept[i]), kept[i]);
+    for (size_t i = 0; i < sizeof free_ / sizeof *free_; i++) ck(!path_protected(free_[i]), free_[i]);
+    ck(title_allowed(0x0004000000030800ULL) && title_allowed(0x0004000E00030800ULL) && title_allowed(0x0004008C00030800ULL), "games allowed");
+    static const uint32_t sys[] = { 0x00040010, 0x0004001B, 0x00040030, 0x0004009B, 0x000400DB, 0x00040130, 0x00040138, 0x00048005, 0x00048004, 0x0004800F, 0 };
+    for (size_t i = 0; i < sizeof sys / sizeof *sys; i++) ck(!title_allowed((uint64_t)sys[i] << 32 | 5), "system title refused");
+    uint8_t m[32]; hmac_sha256((const uint8_t *)"Jefe", 4, (const uint8_t *)"what do ya want for nothing?", 28, m);     // RFC 4231, case 2
+    ck(m[0] == 0x5b && m[1] == 0xdc && m[2] == 0xc1 && m[31] == 0x43, "hmac");
+    uint8_t k[32], u[32], v[32]; bool on = true;                   // RFC 7748, section 5.2, first example
+    static const char ks[] = "a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4", us[] = "e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c", vs[] = "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552";
+    for (int i = 0; i < 32; i++) { unsigned a, b, c; sscanf(ks + i*2, "%2x", &a); sscanf(us + i*2, "%2x", &b); sscanf(vs + i*2, "%2x", &c); k[i] = a; u[i] = b; v[i] = c; }
+    ck(x25519(m, k, u) && !memcmp(m, v, 32), "x25519");
+    memset(u, 0, 32); ck(!x25519(m, k, u), "useless point refused");
+    for (int i = 0; i < 200; i++) { char c[8]; snprintf(c, 8, "%06d", i * 4999); pake_point(c, m); printf(on ? "point %s " : "", c); for (int q = 0; q < 32; q++) printf("%02x", m[q]); puts(""); }
+    srand(1); static uint8_t junk[0x8000]; uint64_t id;             // damaged files must be refused, never crash
+    for (int k = 0; k < 20000; k++) {
+        for (int i = 0; i < 64; i++) junk[i] = rand();
+        junk[0] = 0x20; junk[1] = 0x20; junk[2] = junk[3] = 0;
+        if (k & 1) { junk[10] = junk[11] = junk[14] = junk[15] = junk[18] = junk[19] = junk[27] = junk[28] = junk[29] = junk[30] = junk[31] = 0; }
+        ck(cia_check(junk, k % 3 ? sizeof junk : (size_t)rand() % sizeof junk, 1ULL << 33, &id) != NULL, "junk CIA");
+    }
+    printf(fails ? "%d unit checks failed\n" : "unit checks passed\n", fails);
+    return fails != 0;
+}
+
+static unsigned __stdcall presses(void *x)      // plays the person: answers pairing and reports the code
+{
+    char last[7] = "", p[460]; (void)x;
+    for (;;) {
+        Sleep(20);
+        if (strcmp(last, g.code)) { strcpy(last, g.code); snprintf(p, sizeof p, "%s/code.txt", s_dir); FILE *f = fopen(p, "w"); if (f) { fputs(last, f); fclose(f); } }
+        if (g.ask == ASK_WAITING) g.ask = flag("say-no") ? ASK_NO : ASK_YES;
+        if (flag("press-b") && g.job != JOB_NONE && g.job_done > 0) g.cancel = true;
+        if (g.launch) { snprintf(p, sizeof p, "%s/launched.txt", s_dir); FILE *f = fopen(p, "w"); if (f) { fprintf(f, "%016llx", (unsigned long long)g.launch); fclose(f); } g.launch = 0; }
+        if (flag("quit")) { g.quit = true; return 0; }
+    }
+}
+
+int main(int c, char **v)
+{
+    InitializeCriticalSection(&s_cs);
+    if (c > 1 && !strcmp(v[1], "unit")) return unit();
+    if (c > 3 && !strcmp(v[1], "ui")) {
+        s_clock = 5000000 + atoi(v[3]); scene(v[2]);
+        puts("#top"); uint64_t t = s_clock; ui_top(t - 1700, 0); puts("#again"); ui_top(t, 0); puts("#bottom"); ui_bottom(t); return 0;
+    }
+    if (c < 3) return 2;
+    WSADATA w; WSAStartup(MAKEWORD(2, 2), &w);
+    snprintf(s_dir, sizeof s_dir, "%s", v[2]); snprintf(s_root, sizeof s_root, "%s/sd", v[2]);
+    _beginthreadex(NULL, 0, presses, NULL, 0, NULL);
+    server_run(); return 0;
+}

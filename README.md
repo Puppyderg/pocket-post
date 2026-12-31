@@ -1,0 +1,123 @@
+# Pocket Post
+
+A red panda post office for your 3DS. It lets [Claude](https://claude.ai), or you, work with a homebrew-enabled console over Wi-Fi: copy files, install and launch your own builds, back up saves and read crash dumps.
+
+![Pairing, then installing a build](web-demo/demo.gif)
+
+This is a recording of the demo in `web-demo/index.html`. Download that file and open it in a browser to try it. The demo is scripted and sped up, and never connects to a console.
+
+**This is a beta.** It has only been run on one New 3DS. Back up your SD card before you use it.
+
+## Before you start
+
+- **There is no confirmation on the 3DS for deleting or uninstalling.** Only pairing a new PC needs a button press. Claude is told that these are permanent, but read what it is about to do.
+- **Use it only on Wi-Fi you trust.** Requests are signed, and the pairing key is never sent, so other devices can't give orders. But files, saves and names are not encrypted, and someone able to interfere with the network could change a file on its way.
+- System titles, boot files, Luma's own files and changes to the `Nintendo 3DS` folder are always refused.
+- Uninstalling backs up the save first, and stops if it can't.
+
+## You need
+
+- A 3DS or 2DS with [custom firmware](https://3ds.hacks.guide) and FBI
+- A Windows PC on the same Wi-Fi, with [Python](https://www.python.org/downloads/) 3.9 or newer. The connector uses nothing outside Python itself. It hasn't been tried on Mac or Linux.
+- Claude Code or Claude Desktop, if you want Claude to use it
+
+## Set it up
+
+1. Copy `PocketPost.cia` to the SD card and install it with FBI. Get it from this project's releases, or build it yourself.
+2. Download this project to the PC and keep it somewhere permanent.
+3. Add the connector to Claude, with your own path.
+
+   Claude Code:
+
+   ```
+   claude mcp add --scope user pocket-post -- python "C:\path\to\pc\pocket_post.py"
+   ```
+
+   Claude Desktop, in `claude_desktop_config.json`:
+
+   ```json
+   {
+     "mcpServers": {
+       "pocket-post": {
+         "command": "python",
+         "args": ["C:\\path\\to\\pc\\pocket_post.py"]
+       }
+     }
+   }
+   ```
+
+4. Restart Claude and open Pocket Post on the 3DS.
+5. Tell Claude the six digits on the bottom screen, then press A on the 3DS when it asks.
+
+If Windows asks about the firewall, allow private networks. If the 3DS can't be found, give Claude the address from the top right of its bottom screen. A VPN can get in the way.
+
+Pocket Post never asks for your Claude login or an API key.
+
+### Without Claude
+
+Drag a `.cia` onto `Install on 3DS.bat`. For everything else:
+
+```
+python pc\pocket_post.py help
+python pc\pocket_post.py pair_3ds code=123456
+python pc\pocket_post.py list_files path=/
+```
+
+In Git Bash, set `MSYS_NO_PATHCONV=1` first, or it rewrites paths that start with `/`.
+
+## What it can do
+
+| | |
+|---|---|
+| Files | List, search, copy both ways, make folders, move, delete |
+| Titles | List, install from the PC or SD card, launch, uninstall |
+| Saves | Back up and restore. Backups go in `/3ds/PocketPost-saves` |
+| Homebrew | Install a new build, launch it, then read the crash dump if it crashed |
+| Extras | Luma screenshots and game patches, battery and space, notes for the panda to deliver |
+
+![Every screen, as drawn by the test build](art/screens-preview.png)
+
+## Good to know
+
+- It only works while it's open on the screen. Launching a title closes it, so you have to reopen it afterwards.
+- B stops a transfer. L + Y forgets every paired PC.
+- Sending usually runs at 0.2 to 0.5 MB/s, depending on the SD card. Copying back is faster, about 1.5 MB/s.
+- It can't replace or uninstall itself. Use FBI for that.
+- Files copied off the console go in `from 3DS`, which git ignores. Don't publish what's in there.
+
+## Build it
+
+You need [devkitPro](https://devkitpro.org/wiki/Getting_Started) with the 3DS tools, ImageMagick, Python, and `makerom` from [Project_CTR](https://github.com/3DSGuy/Project_CTR/releases).
+
+```
+powershell -ExecutionPolicy Bypass -File 3ds\build.ps1 -Makerom C:\path\to\makerom.exe
+```
+
+The tests run the console's real server code on the PC against a pretend SD card. They need a Windows gcc such as [w64devkit](https://github.com/skeeto/w64devkit), and Git Bash:
+
+```
+bash test/build_host.sh /c/path/to/w64devkit/bin
+test/build/host.exe unit
+python test/test_all.py test/build/host.exe
+```
+
+| Folder | |
+|---|---|
+| `3ds` | The console app |
+| `pc` | The connector and command line |
+| `art` | Pictures |
+| `test` | Tests and screen previews |
+| `web-demo` | The playable demo, in one file |
+
+## How pairing works
+
+The six digits choose the starting point of a Curve25519 key exchange, following the idea behind CPace. Both sides work out the same key, and it is never sent. Someone listening learns nothing they can test codes against, and a wrong guess uses up the attempt. The code is in `3ds/source/pake.c`. It was written for this project and has not been independently reviewed.
+
+## Credits and licence
+
+- Code: MIT, see [LICENSE](LICENSE). Written with Claude.
+- Art: made with PixelLab, under [its own terms](art/LICENSE.md).
+- Built on [libctru](https://github.com/devkitPro/libctru), [citro2d](https://github.com/devkitPro/citro2d) and [citro3d](https://github.com/devkitPro/citro3d). The Curve25519 arithmetic follows [TweetNaCl](https://tweetnacl.cr.yp.to).
+- The banner's card shape comes from Wanderisle, a game by the same author.
+
+Not affiliated with Nintendo or Anthropic. For your own homebrew, files and saves; it contains no Nintendo code, keys or games.

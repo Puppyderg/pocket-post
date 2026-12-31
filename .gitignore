@@ -1,0 +1,17 @@
+# Files copied off a console: saves, screenshots, crash dumps. Never publish these.
+from 3DS/
+*.sav
+*.dmp
+
+# Built files. Attach PocketPost.cia to a GitHub release instead.
+build/
+*.cia
+*.3dsx
+*.elf
+
+# Pairing keys
+.pocketpost.json
+pairs*.txt
+
+__pycache__/
+*.pyc

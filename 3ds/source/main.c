@@ -1,0 +1,263 @@
+// Pocket Post on the 3DS: start-up, buttons, drawing, and the console's title service.
+#include "app.h"
+#include <3ds.h>
+#include <arpa/inet.h>
+#include <citro2d.h>
+#include <malloc.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+extern const u8 mascot_t3x[], scene_t3x[];
+extern const u32 mascot_t3x_size, scene_t3x_size;
+
+// ---------------------------------------------------------------- platform
+
+static LightLock s_lock;
+void pl_lock(void) { LightLock_Lock(&s_lock); }
+void pl_unlock(void) { LightLock_Unlock(&s_lock); }
+uint64_t pl_ms(void) { return osGetTime(); }
+void pl_sleep(int ms) { svcSleepThread(ms * 1000000LL); }
+void *pl_task(void (*run)(void *), void *arg) { return threadCreate(run, arg, 16 * 1024, 0x2F, -2, false); }
+void pl_task_wait(void *t) { threadJoin(t, U64_MAX); threadFree(t); }
+const char *pl_root(void) { return "sdmc:"; }
+bool pl_random(void *out, size_t n) { return R_SUCCEEDED(PS_GenerateRandomBytes(out, n)); }
+
+bool pl_net_ready(char ip[16])
+{
+    u32 wifi = 0; struct in_addr a;
+    ip[0] = 0;
+    if (R_FAILED(ACU_GetWifiStatus(&wifi)) || !wifi) return false;
+    a.s_addr = gethostid();
+    if (!a.s_addr || a.s_addr == htonl(INADDR_LOOPBACK) || a.s_addr == 0xFFFFFFFF) return false;
+    snprintf(ip, 16, "%s", inet_ntoa(a));
+    return true;
+}
+
+uint64_t pl_free_space(void)
+{
+    FS_ArchiveResource r;
+    if (R_FAILED(FSUSER_GetSdmcArchiveResource(&r))) return 0;
+    return (u64)r.freeClusters * r.clusterSize;
+}
+
+static u64 *s_ids; static u32 s_count;
+int pl_title_count(void)
+{
+    u32 n = 0;
+    free(s_ids); s_ids = NULL; s_count = 0;
+    if (R_FAILED(AM_GetTitleCount(MEDIATYPE_SD, &n))) return -1;
+    if (!n) return 0;
+    if (!(s_ids = malloc(n * sizeof *s_ids)) || R_FAILED(AM_GetTitleList(&s_count, MEDIATYPE_SD, n, s_ids))) return -1;
+    return s_count;
+}
+
+static void utf8(char *out, size_t n, const u16 *in, size_t units)
+{
+    u16 tmp[0x81]; memcpy(tmp, in, units * 2); tmp[units] = 0;
+    ssize_t k = utf16_to_utf8((u8 *)out, tmp, n - 1);
+    out[k < 0 || (size_t)k >= n ? 0 : k] = 0;
+    for (char *c = out; *c; c++) if (*c == '\n' || *c == '\r') *c = ' ';
+}
+
+bool pl_title(int i, Title *t)
+{
+    static struct { u32 magic, version; struct { u16 brief[0x40], full[0x80], publisher[0x40]; } lang[16]; u8 rest[0x36C0 - 0x2008]; } smdh;     // read whole: the console checks its hash
+    _Static_assert(sizeof smdh == 0x36C0, "icon size");
+    AM_TitleInfo info; Handle f; u32 got = 0;
+    if (i < 0 || (u32)i >= s_count) return false;
+    memset(t, 0, sizeof *t); t->id = s_ids[i];
+    if (R_SUCCEEDED(AM_GetTitleInfo(MEDIATYPE_SD, 1, &t->id, &info))) { t->size = info.size; t->version = info.version; }
+    AM_GetTitleProductCode(MEDIATYPE_SD, t->id, t->code); t->code[16] = 0;
+    u32 where[4] = { (u32)t->id, (u32)(t->id >> 32), MEDIATYPE_SD, 0 };
+    static const u32 icon[5] = { 0, 0, 2, 0x6E6F6369, 0 };     // the "icon" part of the title
+    FS_Path ap = { PATH_BINARY, sizeof where, where }, fp = { PATH_BINARY, sizeof icon, icon };
+    Result r = FSUSER_OpenFileDirectly(&f, ARCHIVE_SAVEDATA_AND_CONTENT, ap, fp, FS_OPEN_READ, 0);
+    if (R_SUCCEEDED(r)) {
+        r = FSFILE_Read(f, &got, 0, &smdh, sizeof smdh);
+        if (R_SUCCEEDED(r) && (got != sizeof smdh || smdh.magic != 0x48444D53)) r = 1;      // read, but not an icon
+        if (R_SUCCEEDED(r) && r != 1) {
+            int l = smdh.lang[1].brief[0] ? 1 : 0;      // English, else Japanese
+            utf8(t->name, sizeof t->name, smdh.lang[l].brief, 0x40);
+            utf8(t->publisher, sizeof t->publisher, smdh.lang[l].publisher, 0x40);
+        }
+        FSFILE_Close(f);
+    }
+    t->name_error = r;
+    return true;
+}
+
+bool pl_title_installed(uint64_t id)
+{
+    AM_TitleInfo info;
+    return R_SUCCEEDED(AM_GetTitleInfo(MEDIATYPE_SD, 1, &id, &info));
+}
+
+static Handle s_cia;
+int32_t pl_install_begin(bool over) { return over ? AM_StartCiaInstallOverwrite(&s_cia, MEDIATYPE_SD) : AM_StartCiaInstall(MEDIATYPE_SD, &s_cia); }
+int32_t pl_install_write(uint64_t at, const void *d, uint32_t n)
+{
+    u32 wrote = 0;
+    Result r = FSFILE_Write(s_cia, &wrote, at, d, n, 0);
+    return R_FAILED(r) ? r : wrote == n ? 0 : -1;
+}
+int32_t pl_install_finish(void) { return AM_FinishCiaInstall(s_cia); }
+void pl_install_cancel(void) { AM_CancelCIAInstall(s_cia); }
+
+int32_t pl_uninstall(uint64_t id)
+{
+    Result r = AM_DeleteTitle(MEDIATYPE_SD, id);
+    if (R_SUCCEEDED(r)) AM_DeleteTicket(id);        // a leftover ticket is harmless, so its result doesn't matter
+    return R_FAILED(r) ? r : 0;
+}
+
+SaveState pl_save_open(uint64_t id, char root[64])
+{
+    u32 where[3] = { MEDIATYPE_SD, (u32)id, (u32)(id >> 32) };
+    FS_Path p = { PATH_BINARY, sizeof where, where };
+    Result r = archiveMount(ARCHIVE_USER_SAVEDATA, p, "save");
+    strcpy(root, "save:");
+    if (R_SUCCEEDED(r)) return SAVE_OK;
+    int d = R_DESCRIPTION(r);
+    return (d >= 100 && d < 180) || d == 340 ? SAVE_NONE : SAVE_ERROR;      // not found, or never set up by the game
+}
+
+bool pl_save_close(uint64_t id, bool keep)
+{
+    bool ok = true;
+    if (keep) {
+        ok = R_SUCCEEDED(archiveCommitSaveData("save"));
+        // Some games refuse a restored save until this counter is cleared. Most have none, so failing is fine.
+        u64 in = ((u64)SECUREVALUE_SLOT_SD << 32) | ((u32)id & 0xFFFFFF00); u8 out;
+        if (ok) FSUSER_ControlSecureSave(SECURESAVE_ACTION_DELETE, &in, 8, &out, 1);
+    }
+    archiveUnmount("save");
+    return ok;
+}
+
+uint64_t pl_total_space(void)
+{
+    FS_ArchiveResource r;
+    return R_FAILED(FSUSER_GetSdmcArchiveResource(&r)) ? 0 : (u64)r.totalClusters * r.clusterSize;
+}
+
+void pl_battery(int *percent, bool *charging)
+{
+    u8 v = 0;
+    *percent = -1; *charging = false;
+    if (R_SUCCEEDED(mcuHwcInit())) { if (R_SUCCEEDED(MCUHWC_GetBatteryLevel(&v))) *percent = v; mcuHwcExit(); }
+    if (R_SUCCEEDED(ptmuInit())) {
+        if (*percent < 0 && R_SUCCEEDED(PTMU_GetBatteryLevel(&v))) *percent = v * 20;
+        if (R_SUCCEEDED(PTMU_GetBatteryChargeState(&v))) *charging = v;
+        ptmuExit();
+    }
+}
+
+// ---------------------------------------------------------------- drawing
+
+static C2D_SpriteSheet s_mascot, s_scene; static C2D_TextBuf s_text;
+static u32 colour(uint32_t c) { return C2D_Color32(c >> 24, c >> 16, c >> 8, c); }
+void gfx_rect(float x, float y, float w, float h, uint32_t c) { C2D_DrawRectSolid(x, y, 0, w, h, colour(c)); }
+void gfx_sprite(int id, float x, float y, float s) { C2D_DrawImageAt(C2D_SpriteSheetGetImage(s_mascot, id), x, y, 0, NULL, s, s); }
+void gfx_scene(int f) { C2D_DrawImageAt(C2D_SpriteSheetGetImage(s_scene, f), 0, 0, 0, NULL, 2, 2); }
+void gfx_text(const char *s, float x, float y, float scale, uint32_t c, int align, float max_w)
+{
+    C2D_Text t; float w, sx = scale;
+    if (!C2D_TextParse(&t, s_text, s)) return;
+    C2D_TextOptimize(&t); C2D_TextGetDimensions(&t, scale, scale, &w, NULL);
+    if (max_w > 0 && w > max_w) { sx *= max_w / w; w = max_w; }
+    x -= align == AL_CENTER ? w / 2 : align == AL_RIGHT ? w : 0;
+    C2D_DrawText(&t, C2D_WithColor, (int)x, (int)y, 0, sx, scale, colour(c));
+}
+
+static C2D_SpriteSheet sheet(const void *d, size_t n)
+{
+    C2D_SpriteSheet s = C2D_SpriteSheetLoadFromMem(d, n);
+    if (s) C3D_TexSetFilter(C2D_SpriteSheetGetImage(s, 0).tex, GPU_NEAREST, GPU_NEAREST);
+    return s;
+}
+
+// ---------------------------------------------------------------- main
+
+static void stop(const char *what, Result r)
+{
+    consoleInit(GFX_BOTTOM, NULL);
+    printf("\n Pocket Post couldn't start.\n\n %s\n Error %08lX\n\n Press START to close.", what, (unsigned long)r);
+    while (aptMainLoop()) { hidScanInput(); if (hidKeysDown() & KEY_START) break; gspWaitForVBlank(); }
+}
+
+static void net_thread(void *arg) { (void)arg; server_run(); }
+
+static void keys(void)
+{
+    hidScanInput();
+    u32 k = hidKeysDown(), held = hidKeysHeld(); touchPosition t = {0};
+    if (k & KEY_TOUCH) hidTouchRead(&t);
+    bool asking = g.ask == ASK_WAITING, row = t.py >= 84 && t.py < 114;
+    if (asking) {
+        bool yes = (k & KEY_A) || (row && t.px >= 24 && t.px < 154), no = (k & KEY_B) || (row && t.px >= 166 && t.px < 296);
+        pl_lock();
+        if (g.ask == ASK_WAITING && (yes || no)) g.ask = yes && !no ? ASK_YES : ASK_NO;
+        pl_unlock();
+    } else if (g.job != JOB_NONE) {
+        if (k & KEY_B) g.cancel = true;
+    } else {
+        if (g.message[0] && (k & (KEY_A | KEY_TOUCH))) { pl_lock(); g.message[0] = 0; pl_unlock(); }
+        if (k & KEY_START) g.quit = true;
+        if (k & KEY_X) g.want_new_code = true;
+        if ((k & KEY_Y) && (held & KEY_L)) g.want_forget = true;
+    }
+}
+
+int main(void)
+{
+    Result r; u32 *soc = memalign(0x1000, 0x100000); Thread net = NULL;
+    LightLock_Init(&s_lock);
+    osSetSpeedupEnable(true);
+    gfxInitDefault();
+    if (R_FAILED(r = amInit())) { stop("The title service is not available.\n Is this running under custom firmware?", r); goto end_gfx; }
+    if (R_FAILED(r = acInit())) { stop("The Wi-Fi service is not available.", r); goto end_am; }
+    if (R_FAILED(r = psInit())) { stop("The random number service is missing.", r); goto end_ac; }
+    if (!soc || R_FAILED(r = socInit(soc, 0x100000))) { stop("The network could not start.", soc ? r : -1); goto end_ps; }
+
+    gfxSet3D(true);
+    C3D_Init(C3D_DEFAULT_CMDBUF_SIZE); C2D_Init(C2D_DEFAULT_MAX_OBJECTS); C2D_Prepare();
+    C3D_RenderTarget *left = C2D_CreateScreenTarget(GFX_TOP, GFX_LEFT), *right = C2D_CreateScreenTarget(GFX_TOP, GFX_RIGHT), *low = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
+    s_text = C2D_TextBufNew(2048);
+    s_mascot = sheet(mascot_t3x, mascot_t3x_size); s_scene = sheet(scene_t3x, scene_t3x_size);
+    s32 prio = 0x30; svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    if (s_mascot && s_scene && s_text) {
+        net = threadCreate(net_thread, NULL, 64 * 1024, prio, 2, false);       // the New 3DS has a spare core
+        if (!net) net = threadCreate(net_thread, NULL, 64 * 1024, prio + 1, -2, false);
+    }
+
+    bool held = false;
+    while (net && aptMainLoop() && !g.quit && !g.launch) {
+        keys();
+        bool busy = g.job != JOB_NONE;
+        if (busy != held) { aptSetSleepAllowed(!busy); aptSetHomeAllowed(!busy); held = busy; }    // a lid close or HOME would break a transfer
+        uint64_t now = pl_ms(); float depth = osGet3DSliderState();
+        C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+        C2D_TextBufClear(s_text);
+        C2D_TargetClear(left, 0xFF000000); C2D_SceneBegin(left); ui_top(now, depth);
+        if (depth > 0) { C2D_TargetClear(right, 0xFF000000); C2D_SceneBegin(right); ui_top(now, -depth); }
+        C2D_TargetClear(low, 0xFF000000); C2D_SceneBegin(low); ui_bottom(now);
+        C3D_FrameEnd(0);
+    }
+    g.quit = true;
+    if (net) { threadJoin(net, U64_MAX); threadFree(net); }
+    aptSetSleepAllowed(true); aptSetHomeAllowed(true);
+    if (g.launch) aptSetChainloader(g.launch, MEDIATYPE_SD);
+    if (s_mascot) C2D_SpriteSheetFree(s_mascot);
+    if (s_scene) C2D_SpriteSheetFree(s_scene);
+    C2D_Fini(); C3D_Fini();
+    socExit();
+end_ps: psExit();
+end_ac: acExit();
+end_am: amExit();
+end_gfx: gfxExit();
+    free(soc);
+    return 0;
+}
