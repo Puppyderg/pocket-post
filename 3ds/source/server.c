@@ -873,7 +873,7 @@ static void do_backup(Req *r)
     SaveState s = backup(id, rel, &t);
     g.cancel = false; job_end(s == SAVE_OK || s == SAVE_EMPTY);
     if (s == SAVE_NONE) { fail(r, 404, "That title has no save data."); return; }
-    if (s == SAVE_ERROR) { fail(r, 500, "The save could not be backed up. %s", t.why ? t.why : "The 3DS would not open it."); return; }
+    if (s == SAVE_ERROR) { if (t.why) fail(r, 500, "The save could not be backed up. %s", t.why); else fail(r, 500, "The save could not be backed up. The 3DS would not open it (error %08lX).", (unsigned long)(uint32_t)pl_save_code); return; }
     note(s == SAVE_EMPTY ? "That save is empty" : "Backed up a save");
     Buf b = {0}; put(&b, "{\"ok\":true,\"path\":\"%s\",\"files\":%d,\"bytes\":%llu}", rel, t.files, (unsigned long long)t.bytes); reply_buf(r, &b);
 }
@@ -1002,9 +1002,15 @@ static int open_port(int type)
 
 static void hang_up(int fd)     // let the PC read our answer even if it was still sending
 {
-    char junk[512]; bool done = false;
-    shutdown(fd, SHUT_WR);
-    for (uint64_t until = pl_ms() + 1500; !done && pl_ms() < until; ) if (wait_fd(fd, POLLIN, 200)) done = recv(fd, junk, sizeof junk, 0) <= 0;
+    // It hangs up once it has the whole answer. Closing first would stop the console resending a packet the Wi-Fi lost.
+    char junk[512]; bool done = false, told = false;
+    for (uint64_t from = pl_ms(); !done && !g.quit && pl_ms() - from < 5000; ) {
+        if (!told && pl_ms() - from >= 200) { shutdown(fd, SHUT_WR); told = true; }     // some programs wait for us to say that's all
+        if (!wait_fd(fd, POLLIN, 100)) continue;
+        int k = recv(fd, junk, sizeof junk, 0);
+        done = !k || (k < 0 && !would_wait());
+        if (k < 0 && !done) pl_sleep(20);
+    }
     struct linger now = { 1, 0 };       // closed connections would pile up until the console has no room for new ones
     if (done) setsockopt(fd, SOL_SOCKET, SO_LINGER, (char *)&now, sizeof now);      // only once the PC has hung up, or the end of our answer could be lost
     closesock(fd);

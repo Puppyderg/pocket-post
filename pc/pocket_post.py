@@ -6,6 +6,7 @@ By hand:          python pocket_post.py <tool> name=value ...
 
 Needs only Python 3.9 or newer. The pairing key is kept in ~/.pocketpost.json.
 """
+import contextlib
 import base64
 import hashlib
 import hmac
@@ -24,7 +25,7 @@ import zlib
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-VERSION = "0.2.2"
+VERSION = "0.2.3"
 PORT = int(os.environ.get("POCKETPOST_PORT", 4950))
 CONFIG = Path(os.environ.get("POCKETPOST_CONFIG", Path.home() / ".pocketpost.json"))
 DOWNLOADS = Path(os.environ.get("POCKETPOST_DOWNLOADS", Path(__file__).resolve().parent.parent / "from 3DS"))
@@ -80,11 +81,27 @@ class Reply:
         return json.loads(data.decode("utf-8", "replace"))
 
 
+class Dropped(Problem):
+    """The line went quiet or was cut partway."""
+
+
 class NoAnswer(Problem):
     """The console did nothing, so trying again is safe."""
 
 
 SESSIONS = {}           # the console's current run, by address: saves asking before every request
+
+
+@contextlib.contextmanager
+def hanging_up(s):
+    """The console waits for us to hang up, and an error can keep a socket open long after we're done with it."""
+    try:
+        yield
+    finally:
+        try:
+            s.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
 
 
 def request(addr, method, path, params=None, pairing=None, body=None, size=0, sink=None, timeout=30):
@@ -105,7 +122,7 @@ def request(addr, method, path, params=None, pairing=None, body=None, size=0, si
         s = socket.create_connection((addr, PORT), timeout=5)
     except OSError:
         raise NoAnswer(NOT_FOUND)
-    with s:
+    with s, hanging_up(s):
         s.settimeout(timeout)
         try:
             s.sendall(head.encode() + b"\r\n")
@@ -133,9 +150,10 @@ def request(addr, method, path, params=None, pairing=None, body=None, size=0, si
         if r.status >= 300:
             raise Problem(r.json().get("error", f"The 3DS answered {r.status}."))
         if sink is None:
+            s.settimeout(min(timeout, STALL))       # the whole answer is ready by now, so a long wait means the Wi-Fi lost its end
             try:
                 return r.json()
-            except ConnectionError as e:
+            except (ConnectionError, TimeoutError) as e:
                 if method != "GET":
                     raise
                 raise NoAnswer(f"The connection to the 3DS dropped ({e}).")
@@ -260,7 +278,7 @@ def call(method, path, params=None, **kw):
                 if not (known and "recognise" in str(e)):       # refused before anything was read: the app was restarted
                     raise
     except (OSError, ValueError) as e:
-        raise Problem(f"The connection to the 3DS dropped ({e}).")
+        raise Dropped(f"The connection to the 3DS dropped ({e}).")
     finally:
         if addr:
             cfg["address"] = addr
@@ -299,8 +317,14 @@ def fetch(path, dest):
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
     try:
-        with open(part, "wb") as f:
-            call("GET", "/file", {"path": path}, sink=f)
+        for left in (2, 1, 0):
+            try:
+                with open(part, "wb") as f:
+                    call("GET", "/file", {"path": path}, sink=f)
+                break
+            except Dropped:         # start the file again, unless it's big enough for that to hurt
+                if not left or part.stat().st_size > 20_000_000:
+                    raise
         os.rename(part, dest)           # on Windows this refuses to replace a file
     finally:
         part.unlink(missing_ok=True)
@@ -542,6 +566,7 @@ def fetch_folder(path, dest):
 
 # ------------------------------------------------------------------ the tools
 
+STALL = 6               # seconds without a byte before asking again
 PATIENCE = 12           # seconds to keep knocking before saying the 3DS isn't there
 LOOK = 40               # seconds the storage report spends on each kind of looking
 BUDGET = 200            # seconds before a long job pauses and says how to carry on

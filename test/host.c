@@ -58,6 +58,7 @@ int32_t pl_uninstall(uint64_t id) { char q[500]; snprintf(q, sizeof q, "%s/title
 
 // Changes only stick when kept, as on the console: work happens on a copy.
 static char s_save[460];
+int32_t pl_save_code;
 SaveState pl_save_open(uint64_t id, char root[64])
 {
     char c[1200]; snprintf(s_save, sizeof s_save, "saves/%016llx", (unsigned long long)id);

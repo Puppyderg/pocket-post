@@ -202,6 +202,15 @@ class T(unittest.TestCase):
         try: self.assertIn("Battery", pp.status()); self.assertTrue(cut)
         finally: pp.Reply.json = real
 
+    def test_download_starts_again_after_a_drop(self):
+        real, cut = pp.call, []
+        def flaky(m, path, params=None, sink=None, **k):
+            if sink and not cut: cut.append(1); sink.write(b"half"); raise pp.Dropped("cut")
+            return real(m, path, params, sink=sink, **k)
+        (SD / "cias/again.bin").write_bytes(b"whole file"); pp.call = flaky
+        try: self.assertEqual(pp.fetch("/cias/again.bin", BOX / "again.bin").read_bytes(), b"whole file"); self.assertTrue(cut)
+        finally: pp.call = real; (SD / "cias/again.bin").unlink()
+
     def test_rubbish_requests(self):
         for t in (b"\r\n\r\n", b"GET\r\n\r\n", b"GET " + b"a" * 5000, b"GET /files?path=%zz HTTP/1.1\r\nContent-Length: -4\r\n\r\n", b"\0" * 100 + b"\r\n\r\n"):
             self.raw(t)

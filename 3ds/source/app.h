@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define APP_VERSION "0.2.2"
+#define APP_VERSION "0.2.3"
 #define APP_PORT 4950
 #define APP_TITLE_ID 0x000400000F3C3000ULL
 #define APP_DIR "/3ds/PocketPost"
@@ -78,6 +78,7 @@ int32_t pl_uninstall(uint64_t id);
 // A title's save as a folder: root is what to put in front of "/".
 typedef enum { SAVE_OK, SAVE_NONE, SAVE_EMPTY, SAVE_ERROR } SaveState;     // EMPTY: it opens but holds no files
 SaveState pl_save_open(uint64_t id, char root[64]);
+extern int32_t pl_save_code;            // what the console said when a save would not open
 bool pl_save_close(uint64_t id, bool keep_changes);
 
 // ---- server.c ----

@@ -113,12 +113,13 @@ int32_t pl_uninstall(uint64_t id)
     return R_FAILED(r) ? r : 0;
 }
 
+int32_t pl_save_code;
 SaveState pl_save_open(uint64_t id, char root[64])
 {
     u32 where[3] = { MEDIATYPE_SD, (u32)id, (u32)(id >> 32) };
     FS_Path p = { PATH_BINARY, sizeof where, where };
     Result r = archiveMount(ARCHIVE_USER_SAVEDATA, p, "save");
-    strcpy(root, "save:");
+    strcpy(root, "save:"); pl_save_code = r;
     if (R_SUCCEEDED(r)) return SAVE_OK;
     int d = R_DESCRIPTION(r);
     return (d >= 100 && d < 180) || d == 340 ? SAVE_NONE : SAVE_ERROR;      // not found, or never set up by the game
