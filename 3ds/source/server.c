@@ -1001,6 +1001,8 @@ static void hang_up(int fd)     // let the PC read our answer even if it was sti
     char junk[512];
     shutdown(fd, SHUT_WR);
     for (uint64_t until = pl_ms() + 1500; pl_ms() < until && wait_fd(fd, POLLIN, 200); ) if (recv(fd, junk, sizeof junk, 0) <= 0) break;
+    struct linger now = { 1, 0 };       // the PC has its answer; without this, closed connections pile up until the console has no room for new ones
+    setsockopt(fd, SOL_SOCKET, SO_LINGER, (char *)&now, sizeof now);
     closesock(fd);
 }
 

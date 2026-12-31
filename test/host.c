@@ -96,6 +96,7 @@ static void scene(const char *n)
     if (!strcmp(n, "done")) g.happy_at = t - 700;
     if (!strcmp(n, "oops")) g.sad_at = t - 1500;
     if (!strcmp(n, "mail")) { g.message_at = t - 900; strcpy(g.message, "The new build is on your console! Try the walk by the pond and tell me if it still stutters. Have fun, and don't forget to drink some water today."); }
+    if (!strcmp(n, "race")) g.last_contact = t + 5;       // stamped just after the frame read the clock
     if (!strcmp(n, "nowifi")) { g.online = false; g.ip[0] = 0; }
 }
 

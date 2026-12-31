@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "pc"))
 import pocket_post as pp  # noqa: E402
 
 DEV = BOX / "console"
+ELF = Path(__file__).resolve().parent.parent / "3ds/build/PocketPost.elf"
 SD = DEV / "sd"
 GAME = 0x000400000F700100
 
@@ -164,6 +165,33 @@ class T(unittest.TestCase):
         mark("quit"); type(self).p.wait(10); mark("quit", False); type(self).p = start()
         self.assertIn(b" 401 ", self.raw(req)); self.assertFalse((SD / "restart").exists())
         self.assertIn("Battery 84%", pp.status())       # the pairing itself survives
+
+    def test_panda_stays_awake(self):
+        for kind, ms in (("race", "900"), ("idle", "900")):
+            self.assertIn("Ready for the next delivery", subprocess.run([HOST, "ui", kind, ms], capture_output=True, text=True, cwd=BOX).stdout)
+
+    def test_patient_when_it_misses_a_knock(self):
+        real, missed = socket.create_connection, []
+        def flaky(*a, **k):
+            if len(missed) < 2: missed.append(1); raise OSError("no")
+            return real(*a, **k)
+        socket.create_connection = flaky
+        try: self.assertIn("Battery", pp.status())
+        finally: socket.create_connection = real
+        self.assertEqual(len(missed), 2)
+
+    def test_dropped_line_repeats_reads_only(self):
+        real, asked = pp.Reply, []
+        class Cut(real):
+            def __init__(self, s):
+                asked.append(1)
+                if len(asked) == 1: raise ConnectionResetError("cut")
+                super().__init__(s)
+        pp.Reply = Cut
+        try:
+            pp.status(); self.assertGreater(len(asked), 1)
+            asked.clear(); self.no("dropped", pp.make_folder, "/cut-test"); self.assertEqual(len(asked), 1)
+        finally: pp.Reply = real
 
     def test_rubbish_requests(self):
         for t in (b"\r\n\r\n", b"GET\r\n\r\n", b"GET " + b"a" * 5000, b"GET /files?path=%zz HTTP/1.1\r\nContent-Length: -4\r\n\r\n", b"\0" * 100 + b"\r\n\r\n"):
@@ -310,6 +338,68 @@ class T(unittest.TestCase):
         (SD / "luma/dumps/arm11/crash_dump_00000002.dmp").write_bytes(d)
         t = pp.latest_crash(); self.assertIn("data abort", t); self.assertIn("wander", t); self.assertIn(f"{GAME:016x}", t); self.assertIn("core 1", t)
         self.assertIsNone(pp.read_crash(d[:60]))
+
+    @unittest.skipUnless(ELF.is_file() and pp.find_tool("arm-none-eabi-addr2line"), "needs the console build")
+    def test_crash_lines(self):
+        p = pp.Program(str(ELF)); base, code = p.parts[0]
+        call = next(base + i + 4 for i in range(0x4000, len(code), 4) if code[i + 3] == 0xEB and p.after_call(base + i + 4))
+        def dump(pc, seen, far=0x10):
+            r = [0] * 13 + [0x08000000, call, pc, 0x10, 0, 0, far]
+            stack = struct.pack("<3I", 5, call, 0x12345678)
+            return struct.pack("<2I", 0xDEADC0DE, 0xDEADCAFE) + struct.pack("<HHHHI", 2, 1, 11, 0, 3) + struct.pack("<5I", 40 + 80 + len(seen) + 12, 80, len(seen), 12, 0) + struct.pack("<20I", *r) + seen + stack
+        pc = base + 0x4000
+        t = pp.explain_crash(dump(pc, p.code(pc + 4 - 48, 48)), str(ELF))
+        self.assertIn("matches this .elf", t); self.assertIn("Stopped in", t); self.assertIn("empty pointer", t); self.assertIn("called from", t)
+        self.no("isn't the build", pp.explain_crash, dump(pc, b"\1" * 48), str(ELF))
+        self.no("probably isn't the build", pp.explain_crash, dump(0x03000000, b"\1" * 48), str(ELF))
+        self.assertIn("outside the program", pp.explain_crash(dump(0x20, b""), str(ELF)))
+        self.no("names in", pp.Program, self.file("x.elf", b"nope"))
+        server = subprocess.run([pp.find_tool("arm-none-eabi-nm"), str(ELF)], capture_output=True, text=True).stdout
+        at = next(int(l.split()[0], 16) for l in server.splitlines() if l.endswith(" server_run"))
+        self.assertRegex(p.places([at])[0], r"^server_run at server\.c:\d+$")
+
+    def test_saves_to_pc(self):
+        for n, name in ((20, "one"), (21, "two")):
+            pp.install_cia(self.file(f"{name}.cia", cia(GAME + n * 256, 100_000)))
+        self.save(20, main="first"); (DEV / "saves" / self.tid(20) / "deep").mkdir(); (DEV / "saves" / self.tid(20) / "deep/x").write_text("in")
+        t = pp.save_backups_to_pc(self.tid(20)); self.assertIn("1 new or changed", t)
+        mine = next((BOX / "got/saves").glob(f"*{self.tid(20)}*")); one = sorted(mine.iterdir())
+        self.assertEqual([(one[0] / "main").read_text(), (one[0] / "deep/x").read_text()], ["first", "in"])
+        self.assertIn("no backups", pp.list_save_backups(self.tid(20)))         # only the PC keeps it
+        self.assertIn("0 new or changed, 0 unchanged", pp.save_backups_to_pc(self.tid(20)))
+        self.assertIn("1 unchanged", pp.save_backups_to_pc(self.tid(20), again=True)); self.assertEqual(sorted(mine.iterdir()), one)
+        self.save(20, main="second"); time.sleep(1.1)
+        self.assertIn("1 new or changed", pp.save_backups_to_pc(self.tid(20), True, True)); self.assertEqual(len(list(mine.iterdir())), 2)
+        self.assertNotIn("no backups", pp.list_save_backups(self.tid(20)))
+        self.assertIn("1 with no save", pp.save_backups_to_pc(self.tid(21)))
+        self.no("different game", pp.restore_save_from_pc, self.tid(21), str(one[0]))
+        pp.restore_save_from_pc(self.tid(20), str(one[0])); self.assertEqual((DEV / "saves" / self.tid(20) / "main").read_text(), "first")
+        was, pp.BUDGET = pp.BUDGET, -1
+        try: self.assertIn("Paused with 1", pp.save_backups_to_pc(self.tid(20), again=True))
+        finally: pp.BUDGET = was
+
+    def test_storage_report(self):
+        c = cia(GAME + 22 * 256, 1_200_000); pp.install_cia(self.file("s.cia", c))
+        (SD / "cias/spare.cia").write_bytes(c); (SD / "cias/new.cia").write_bytes(cia(GAME + 23 * 256, 50_000)); (SD / "cias/copy.bin").write_bytes(c)
+        t = pp.storage_report(); spare, other = t.split("Other installers")
+        self.assertIn("/cias/spare.cia", spare.split("already installed")[1]); self.assertIn("/cias/new.cia  (not installed)", other); self.assertRegex(other, r"probably copies[^:]*:\n.*(spare|copy)")
+        self.assertTrue((SD / "cias/spare.cia").exists()); self.assertNotIn("Nintendo 3DS/", t)
+        for n in ("spare.cia", "new.cia", "copy.bin"): (SD / "cias" / n).unlink()
+
+    def test_storage_report_out_of_time(self):
+        (SD / "deep/er").mkdir(parents=True, exist_ok=True); (SD / "deep/er/far.cia").write_bytes(cia(GAME + 24 * 256, 50_000))
+        was, pp.LOOK = pp.LOOK, 0
+        try: t = pp.storage_report()
+        finally: pp.LOOK = was; (SD / "deep/er/far.cia").unlink()
+        self.assertIn("incomplete", t); self.assertIn("not checked", t); self.assertNotIn("unopened", pp.storage_report())
+
+    def test_sync_screenshots(self):
+        row = bytes(range(15)) + b"\0"; bmp = b"BM" + struct.pack("<IHHI", 86, 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, 5, 2, 1, 24, 0, 32, 0, 0, 0, 0) + row * 2
+        (SD / "luma/screenshots/sync_1.bmp").write_bytes(bmp); (SD / "luma/screenshots/sync_bad.bmp").write_bytes(b"BMxx" * 20)
+        t = pp.sync_screenshots(); self.assertIn("skipped sync_bad", t); out = BOX / "got/screenshots"
+        self.assertTrue((out / "sync_1.png").read_bytes().startswith(b"\x89PNG")); self.assertIn("Copied 0 new", pp.sync_screenshots())
+        self.assertEqual([p.name for p in out.iterdir() if p.suffix != ".png"], [])
+        (SD / "luma/screenshots/sync_bad.bmp").unlink()
 
     def test_message(self):
         pp.send_message("Hi! 100% cute & cosy"); self.no("1 to 160", pp.send_message, "é" * 100)

@@ -28,7 +28,7 @@ try {
 $arch = '-march=armv6k', '-mtune=mpcore', '-mfloat-abi=hard', '-mtp=soft'
 $gcc = "$Dkp\devkitARM\bin\arm-none-eabi-gcc.exe"; $objs = @()
 foreach ($c in 'main', 'server', 'ui', 'sha256', 'pake') {
-    Invoke-Tool $gcc ($arch + @('-O2', '-Wall', '-Wextra', '-ffunction-sections', '-D__3DS__', "-I$Dkp\libctru\include", '-c', "$here\source\$c.c", '-o', "$out\$c.o")); $objs += "$out\$c.o"
+    Invoke-Tool $gcc ($arch + @('-g', '-O2', '-Wall', '-Wextra', '-ffunction-sections', '-D__3DS__', "-I$Dkp\libctru\include", '-c', "$here\source\$c.c", '-o', "$out\$c.o")); $objs += "$out\$c.o"
 }
 foreach ($n in 'mascot', 'scene') { Invoke-Tool $gcc ($arch + @('-c', "$out\sprites\$n.s", '-o', "$out\$n.o")); $objs += "$out\$n.o" }
 Invoke-Tool $gcc ($arch + @('-specs=3dsx.specs', '-Wl,--gc-sections') + $objs + @("-L$Dkp\libctru\lib", '-lcitro2d', '-lcitro3d', '-lctru', '-lm', '-o', "$out\PocketPost.elf"))

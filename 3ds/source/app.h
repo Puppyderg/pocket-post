@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define APP_VERSION "0.2.0"
+#define APP_VERSION "0.2.1"
 #define APP_PORT 4950
 #define APP_TITLE_ID 0x000400000F3C3000ULL
 #define APP_DIR "/3ds/PocketPost"

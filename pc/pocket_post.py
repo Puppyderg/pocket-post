@@ -14,15 +14,17 @@ import os
 import re
 import secrets
 import select
+import shutil
 import socket
 import struct
+import subprocess
 import sys
 import time
 import zlib
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 PORT = int(os.environ.get("POCKETPOST_PORT", 4950))
 CONFIG = Path(os.environ.get("POCKETPOST_CONFIG", Path.home() / ".pocketpost.json"))
 DOWNLOADS = Path(os.environ.get("POCKETPOST_DOWNLOADS", Path(__file__).resolve().parent.parent / "from 3DS"))
@@ -78,6 +80,13 @@ class Reply:
         return json.loads(data.decode("utf-8", "replace"))
 
 
+class NoAnswer(Problem):
+    """The console did nothing, so trying again is safe."""
+
+
+SESSIONS = {}           # the console's current run, by address: saves asking before every request
+
+
 def request(addr, method, path, params=None, pairing=None, body=None, size=0, sink=None, timeout=30):
     """One request. body is an open file to send; sink receives a download."""
     target = path + ("?" + urlencode({k: v for k, v in params.items() if v is not None}, quote_via=quote) if params else "")
@@ -85,16 +94,26 @@ def request(addr, method, path, params=None, pairing=None, body=None, size=0, si
         raise Problem("That path or text is too long for the 3DS.")
     head = f"{method} {target} HTTP/1.1\r\nHost: 3ds\r\nContent-Length: {size}\r\n"
     if pairing:
-        session = request(addr, "GET", "/hello", timeout=5)["session"]
+        session = SESSIONS.get(addr) or request(addr, "GET", "/hello", timeout=5)["session"]
+        SESSIONS[addr] = session
         count = max(time.time_ns() // 1000, pairing.get("_count", 0) + 1)
         pairing["_count"] = count
         msg = f"{method}\n{target}\n{count}\n{size}\n{session}".encode()
         sign = hmac.new(bytes.fromhex(pairing["key"]), msg, hashlib.sha256).hexdigest()
         head += f"X-Pair: {pairing['id']}\r\nX-Count: {count}\r\nX-Sign: {sign}\r\n"
-    with socket.create_connection((addr, PORT), timeout=5) as s:
+    try:
+        s = socket.create_connection((addr, PORT), timeout=5)
+    except OSError:
+        raise NoAnswer(NOT_FOUND)
+    with s:
         s.settimeout(timeout)
-        s.sendall(head.encode() + b"\r\n")
-        r = Reply(s)
+        try:
+            s.sendall(head.encode() + b"\r\n")
+            r = Reply(s)
+        except ConnectionError as e:
+            if method != "GET":         # a change may have happened before the line dropped
+                raise
+            raise NoAnswer(f"The connection to the 3DS dropped ({e}).")
         if r.status == 100:             # the console checked everything and is ready for the file
             left = size
             try:
@@ -216,15 +235,30 @@ def call(method, path, params=None, **kw):
     cfg = load()
     if "key" not in cfg:
         raise Problem("This PC isn't paired yet. Use pair_3ds with the six-digit code on the 3DS screen.")
-    addr = locate(cfg)
-    if not addr:
-        raise Problem(NOT_FOUND)
+    until, addr = time.monotonic() + PATIENCE, None
     try:
-        return request(addr, method, path, params, pairing=cfg, **kw)
+        while True:
+            last = cfg.get("address")
+            addr = last if last in SESSIONS else locate(cfg)
+            known = addr in SESSIONS
+            try:
+                if not addr:
+                    raise NoAnswer(NOT_FOUND)
+                return request(addr, method, path, params, pairing=cfg, **kw)
+            except NoAnswer:            # one missed knock doesn't mean it's gone
+                SESSIONS.pop(addr, None)
+                if time.monotonic() > until:
+                    raise
+                time.sleep(1)
+            except Problem as e:
+                SESSIONS.pop(addr, None)
+                if not (known and "recognise" in str(e)):       # refused before anything was read: the app was restarted
+                    raise
     except (OSError, ValueError) as e:
         raise Problem(f"The connection to the 3DS dropped ({e}).")
     finally:
-        cfg["address"] = addr
+        if addr:
+            cfg["address"] = addr
         store(cfg)
 
 
@@ -290,7 +324,7 @@ def listing(path):
 
 def newest(folder, ends):
     """Files under a folder, newest name first (Luma puts the date or a number in its names)."""
-    items = call("GET", "/search", {"path": folder, "q": ends})["items"]
+    items = call("GET", "/search", {"path": folder, "q": ends}, timeout=60)["items"]
     key = lambda i: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", i["path"].rsplit("/", 1)[-1])]
     return sorted((i for i in items if not i.get("folder") and i["path"].lower().endswith(ends)), key=lambda i: [str(type(k)) + str(k).zfill(12) for k in key(i)], reverse=True)
 
@@ -342,7 +376,165 @@ def read_crash(d):
     return out
 
 
+def find_tool(name):
+    """A devkitPro program, wherever it is installed."""
+    for base in (os.environ.get("DEVKITARM"), os.environ.get("DEVKITPRO") and os.environ["DEVKITPRO"] + "/devkitARM", "C:/devkitPro/devkitARM", "/opt/devkitpro/devkitARM"):
+        for end in ("", ".exe"):
+            if base and (Path(base) / "bin" / (name + end)).is_file():
+                return str(Path(base) / "bin" / (name + end))
+    return shutil.which(name)
+
+
+class Program:
+    """The .elf a build came from: enough of it to match a crash to its code."""
+    def __init__(self, path):
+        self.path, d = local_file(path), local_file(path).read_bytes()
+        if d[:6] != b"\x7fELF\x01\x01" or len(d) < 52:
+            raise Problem("That isn't a 3DS program with its names in. Give the .elf from the build, not the .cia or .3dsx.")
+        at, = struct.unpack_from("<I", d, 28)
+        size, count = struct.unpack_from("<HH", d, 42)
+        self.parts = []
+        for i in range(count):
+            kind, off, addr, _, n, _, flags, _ = struct.unpack_from("<8I", d, at + i * size)
+            if kind == 1 and flags & 1:
+                self.parts.append((addr, d[off:off + n]))
+
+    def code(self, addr, n):
+        for base, d in self.parts:
+            if base <= addr and addr + n <= base + len(d):
+                return d[addr - base:addr - base + n]
+        return b""
+
+    def after_call(self, addr):
+        """Is this an address a function call would return to?"""
+        if addr & 1:
+            w = self.code((addr & ~1) - 4, 4)
+            if len(w) < 4:
+                return False
+            a, b = struct.unpack("<HH", w)
+            return a >> 11 == 0x1E and b >> 11 in (0x1F, 0x1D) or b & 0xFF87 == 0x4780
+        w = self.code(addr - 4, 4)
+        if addr & 3 or len(w) < 4:
+            return False
+        v, = struct.unpack("<I", w)
+        return v >> 24 & 15 == 11 or v >> 25 == 0x7D or v & 0x0FFFFFF0 == 0x012FFF30
+
+    def places(self, addrs):
+        exe = find_tool("arm-none-eabi-addr2line")
+        if not exe:
+            raise Problem("I need devkitPro's arm-none-eabi-addr2line to name the code, and couldn't find it.")
+        r = subprocess.run([exe, "-f", "-C", "-e", str(self.path)] + [hex(a) for a in addrs], capture_output=True, text=True, timeout=60)
+        lines = r.stdout.splitlines()
+        if r.returncode or len(lines) != 2 * len(addrs):
+            raise Problem(f"The code names could not be read: {r.stderr.strip()[:200]}")
+        out = []
+        for fn, where in zip(lines[::2], lines[1::2]):
+            where = re.sub(r" \(discriminator \d+\)$", "", where)
+            file, _, line = where.rpartition(":")
+            out.append(fn + (f" at {re.split(r'[\\/]', file)[-1]}:{line}" if line.isdigit() and line != "0" else ""))
+        return out
+
+
+def explain_crash(d, program):
+    """Where it stopped and how it got there, in the program's own names."""
+    p, r = Program(program), read_crash(d)
+    if not r:
+        raise Problem("I couldn't read that dump's format.")
+    if "ARM11" not in r["processor"]:
+        raise Problem("That crash wasn't in a normal program.")
+    regs, code, stack = struct.unpack_from("<3I", d, 24)
+    pc, lr, thumb = int(r["registers"]["pc"], 16), int(r["registers"]["lr"], 16), int(r["registers"].get("cpsr", "0"), 16) >> 5 & 1
+    seen = d[40 + regs:40 + regs + code]
+    ours = p.code(pc + (2 if thumb else 4) - len(seen), len(seen)) if seen else b""
+    if not p.code(pc, 2) and any(seen):         # real code was running there, and this file has none
+        raise Problem(f"This .elf has no code at {pc:08x}, where it crashed, so it probably isn't the build that crashed. Find the one built with it.")
+    if not p.code(pc, 2):
+        note = "It stopped outside the program's own code, often from a bad function pointer or a damaged stack."
+    elif not seen:
+        note = "The dump holds no code, so I can't tell whether this .elf is the build that crashed."
+    elif seen != ours:
+        raise Problem("This .elf isn't the build that crashed, so its line numbers would be wrong. Find the one built with it.")
+    else:
+        note = "The code in the dump matches this .elf."
+    s = d[40 + regs + code:40 + regs + code + stack]
+    calls = ([lr] if p.after_call(lr) else []) + [v for v, in struct.iter_unpack("<I", s[:len(s) & ~3]) if p.after_call(v)]
+    calls = calls[:24]
+    names = p.places([pc] + [(a & ~1) - 2 for a in calls])
+    out = [note, f"Stopped in: {names[0]}" if p.code(pc, 2) else f"Stopped at: {pc:08x}"]
+    if "data" in r["type"] and "far" in r["registers"]:
+        out.append(f"It was reaching for address {r['registers']['far']}" + (", so probably an empty pointer." if int(r["registers"]["far"], 16) < 0x1000 else "."))
+    if calls:
+        out += ["Probably called from, nearest first (old values left on the stack can add extra lines):"] + [f"  {n}" for i, n in enumerate(names[1:]) if i == 0 or n != names[i]]
+    return "\n".join(out)
+
+
+class Enough(Exception):
+    pass
+
+
+def peek(path, n):
+    """The first n bytes of a file on the card."""
+    got = bytearray()
+
+    class Sink:
+        def write(self, b):
+            got.extend(b)
+            if len(got) >= n:
+                raise Enough
+    try:
+        call("GET", "/file", {"path": path, "length": n}, sink=Sink())
+    except Enough:
+        pass
+    return bytes(got[:n])
+
+
+def cia_info(d):
+    """Title id and version from the start of a CIA, or None."""
+    if len(d) < 32:
+        return None
+    head, _, _, cert, tik = struct.unpack_from("<IHHII", d)
+    up = lambda v: (v + 63) & ~63
+    if head != 0x2020 or cert > 0x4000 or tik > 0x4000:
+        return None
+    at = up(up(up(head) + cert) + tik) + 0x140
+    if len(d) < at + 0x9E or struct.unpack_from(">I", d, at - 0x140)[0] != 0x10004:
+        return None
+    return d[at + 0x4C:at + 0x54].hex(), struct.unpack_from(">H", d, at + 0x9C)[0]
+
+
+def titles():
+    r = call("GET", "/titles", timeout=90)
+    known = {i["id"][8:]: i["name"] for i in r["titles"] if i["kind"] == "app"}
+    for i in r["titles"]:               # an update or add-on shares its game's last eight digits
+        i["name"] = i["name"] or known.get(i["id"][8:], "")
+    return r["titles"], r["free"]
+
+
+def safe_name(name):
+    return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(". ") or "unnamed"
+
+
+def tree(folder):
+    """What a PC folder holds, by content."""
+    return {p.relative_to(folder).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def fetch_folder(path, dest):
+    n = size = 0
+    for i in listing(path)[0]:
+        if i.get("folder"):
+            a, b = fetch_folder(f"{path}/{i['name']}", dest / i["name"])
+        else:
+            a, b = 1, fetch(f"{path}/{i['name']}", dest / i["name"]).stat().st_size
+        n, size = n + a, size + b
+    return n, size
+
+
 # ------------------------------------------------------------------ the tools
+
+PATIENCE = 12           # seconds to keep knocking before saying the 3DS isn't there
+LOOK = 40               # seconds the storage report spends on each kind of looking
+BUDGET = 200            # seconds before a long job pauses and says how to carry on
 
 TOOLS = {}
 
@@ -470,13 +662,10 @@ def delete_file(path, contents=False):
 
 @tool("List the games, apps, updates and add-ons installed on the SD card, with ids, versions and sizes.", {"text": S("Only show names or ids containing this")})
 def list_titles(text=""):
-    r = call("GET", "/titles", timeout=90)
-    known = {i["id"][8:]: i["name"] for i in r["titles"] if i["kind"] == "app"}
-    for i in r["titles"]:               # an update or add-on shares its game's last eight digits
-        i["name"] = i["name"] or known.get(i["id"][8:], "")
-    t = sorted((t for t in r["titles"] if text.lower() in (t["name"] + t["id"] + t["publisher"]).lower()), key=lambda t: (t["name"].lower() or "~", t["id"]))
+    found, free = titles()
+    t = sorted((t for t in found if text.lower() in (t["name"] + t["id"] + t["publisher"]).lower()), key=lambda t: (t["name"].lower() or "~", t["id"]))
     why = sorted({i["name_error"] for i in t if i.get("name_error")})
-    return "\n".join([f"{len(t)} titles, {human(r['free'])} free" + (f" (some names couldn't be read: {', '.join(why)})" if why else "")] + [
+    return "\n".join([f"{len(t)} titles, {human(free)} free" + (f" (some names couldn't be read: {', '.join(why)})" if why else "")] + [
         f"{i['id']}  {i['name'] or '(no name)'}  [{i['kind']}, v{i['version']}, {human(i['size'])}{', ' + i['publisher'] if i['publisher'] else ''}]" for i in t])
 
 
@@ -580,8 +769,151 @@ def restore_save(title, backup):
     return f"Restored {r['files']} files. " + (f"The save from before is in {r['previous']}" if r["previous"] else "The save before it was empty.")
 
 
-@tool("Fetch and read the newest crash dump Luma saved, for working out why a homebrew build crashed.", changes=True)
-def latest_crash():
+@tool("Back up every game's save to this PC, or just the ones whose name or id contains some text. Keeps older versions and skips saves that haven't changed. "
+      "A long run pauses partway and says so: call it again to carry on.",
+      {"text": S("Only games whose name or id contains this"), "keep_on_3ds": B("Also leave this run's copies on the SD card"), "again": B("Include games already checked in the last hour")}, changes=True)
+def save_backups_to_pc(text="", keep_on_3ds=False, again=False):
+    base, start, book = DOWNLOADS / "saves", time.monotonic(), DOWNLOADS / "saves" / "checked.json"
+    base.mkdir(parents=True, exist_ok=True)
+    try:
+        checked = json.loads(book.read_text("utf-8"))
+    except (OSError, ValueError):
+        checked = {}
+    todo = sorted((t for t in titles()[0] if t["kind"] == "app" and text.lower() in (t["name"] + t["id"]).lower()), key=lambda t: t["name"].lower())
+    if not todo:
+        raise Problem("No installed game matches that.")
+    if not again:
+        todo = [t for t in todo if time.time() - checked.get(t["id"], 0) > 3600]
+    new, same, none, bad, left = [], 0, 0, [], 0
+    for n, t in enumerate(todo):
+        if time.monotonic() - start > BUDGET:
+            left = len(todo) - n
+            break
+        name, card = t["name"] or t["id"], None
+        try:
+            try:
+                r = call("POST", "/backup", {"id": t["id"]}, timeout=600)
+            except Problem as e:
+                if "no save data" not in str(e):
+                    raise
+                r = {"files": 0}
+            if not r["files"]:
+                none += 1
+            else:
+                card, mine = r["path"], base / f"{safe_name(name)} [{t['id']}]"
+                old = sorted(p for p in mine.iterdir() if p.is_dir() and not p.name.endswith(".part")) if mine.is_dir() else []
+                part = mine / (card.rsplit("/", 1)[-1] + ".part")
+                shutil.rmtree(part, ignore_errors=True)
+                if fetch_folder(card, part) != (r["files"], r["bytes"]):
+                    raise Problem("the copy on the PC came out incomplete")
+                if old and tree(old[-1]) == tree(part):
+                    shutil.rmtree(part)
+                    same += 1
+                else:
+                    part.rename(part.with_suffix(""))
+                    new.append(f"{name} ({r['files']} files, {human(r['bytes'])})")
+                if not keep_on_3ds:     # only the copy this run just made, now that the PC has it
+                    call("POST", "/delete", {"path": card, "contents": "1"}, timeout=600)
+            checked[t["id"]] = time.time()
+        except Problem as e:
+            if NOT_FOUND in str(e) or "recognise" in str(e):
+                raise
+            bad.append(f"{name}: {e}" + (f" (its copy is still on the card in {card})" if card else ""))
+        finally:
+            book.write_text(json.dumps(checked), "utf-8")
+    out = [f"Saves are in {base}", f"{len(new)} new or changed, {same} unchanged, {none} with no save."] + [f"  saved {x}" for x in new]
+    out += [f"{len(bad)} didn't work:"] + [f"  {x}" for x in bad] if bad else []
+    out += [f"Paused with {left} games to go. Call save_backups_to_pc again to carry on."] if left else ["That's all of them."]
+    return "\n".join(out)
+
+
+@tool("Put a save kept on this PC back into its game, replacing the current one. The current save is backed up on the SD card first.",
+      {"title": S(TID), "folder": S("The dated folder inside 'from 3DS/saves'")}, ["title", "folder"], changes=True, danger=True)
+def restore_save_from_pc(title, folder):
+    tid, src = title_id(title), Path(folder).expanduser()
+    files = sorted(p for p in src.rglob("*") if p.is_file()) if src.is_dir() else []
+    if not files:
+        raise Problem(f"There are no save files in {src}.")
+    named = re.search(r"\[([0-9a-f]{16})\]", str(src))
+    if named and named[1] != tid:
+        raise Problem("That save belongs to a different game, so nothing was changed.")
+    base, made = f"{SAVES}/{tid}/from-PC-{time.strftime('%Y%m%d-%H%M%S')}", set()
+
+    def folder_on_card(path):
+        if path not in made:
+            try:
+                call("POST", "/mkdir", {"path": path})
+            except Problem as e:
+                if "already exists" not in str(e):
+                    raise
+            made.add(path)
+    for path in (SAVES, f"{SAVES}/{tid}", base):
+        folder_on_card(path)
+    for p in files:
+        rel, at = p.relative_to(src), base
+        for part in rel.parts[:-1]:
+            at += "/" + part
+            folder_on_card(at)
+        send(p, f"{at}/{rel.name}")
+    return restore_save(tid, base)
+
+
+@tool("Work out what is using the SD card: the biggest titles, installers that are already installed, likely duplicate files, and folder sizes. Only looks; deletes nothing.")
+def storage_report():
+    st, (found, free) = call("GET", "/status"), titles()
+    asked = call("GET", "/search", {"path": "/", "q": ".cia"}, timeout=60)          # one question finds the installers, however deep
+    cias = {i["path"]: i["size"] for i in asked["items"] if not i.get("folder") and i["path"].lower().endswith(".cia")}
+    files, dirs, start = [], ["/"], time.monotonic()
+    while dirs and time.monotonic() - start < LOOK:
+        d = dirs.pop(0)             # shallow folders first, so running out of time only misses deep ones
+        for i in listing(d)[0]:
+            path = f"{'' if d == '/' else d}/{i['name']}"
+            if not i.get("folder"):
+                files.append((path, i["size"]))
+            elif path.lower() != "/nintendo 3ds":
+                dirs.append(path)
+    have, spare, other = {t["id"]: t for t in found}, [], []
+    cias.update(f for f in files if f[0].lower().endswith(".cia"))
+    cias, start = sorted(cias.items(), key=lambda f: -f[1]), time.monotonic()
+    for n, (path, size) in enumerate(cias):
+        if time.monotonic() - start > LOOK:
+            other.append((path, size, f"not checked, like the {len(cias) - n - 1} smaller ones: out of time"))
+            break
+        info = cia_info(peek(path, 0x4000)) if size > 0x4000 else None
+        t = have.get(info[0]) if info else None
+        if t and t["version"] >= info[1]:
+            spare.append((path, size, t))
+        else:
+            other.append((path, size, "newer than the installed version" if t else "not installed" if info else "couldn't be read"))
+    same = {}
+    for path, size in files:
+        if size >= 1_000_000:
+            same.setdefault(size, []).append(path)
+    same = sorted(((k, v) for k, v in same.items() if len(v) > 1), key=lambda x: -x[0] * (len(x[1]) - 1))
+    tops = {}
+    for path, size in files:
+        top = "/" + path.split("/")[1] if path.count("/") > 1 else "(loose files at the top)"
+        tops[top] = tops.get(top, 0) + max(size, 0)
+    total = sum(max(t["size"], 0) for t in found)
+    out = [f"{human(st['free'])} free of {human(st['total'])}. Installed titles: {human(total)} in {len(found)}. Other files: {human(sum(max(s, 0) for _, s in files))} in {len(files)}."]
+    out += ["", "Biggest titles:"] + [f"  {human(t['size'])}  {t['name'] or '(no name)'} [{t['kind']}, {t['id']}]" for t in sorted(found, key=lambda t: -t["size"])[:12]]
+    out += ["", "Biggest folders, not counting installed titles:"] + [f"  {human(v)}  {k}" for k, v in sorted(tops.items(), key=lambda x: -x[1])[:10]]
+    if spare:
+        out += ["", f"Installers whose title is already installed ({human(sum(x[1] for x in spare))}). Only needed to reinstall:"] + [f"  {human(n)}  {p}  ({t['name'] or t['id']})" for p, n, t in spare]
+    if other:
+        out += ["", "Other installers:"] + [f"  {human(n)}  {p}  ({why})" for p, n, why in other]
+    if same:
+        out += ["", "Same size to the byte, so probably copies (contents not compared):"] + [f"  {human(k)} each: {', '.join(v[:6])}" for k, v in same[:12]]
+    if dirs:
+        out += ["", f"Out of time with {len(dirs)} folders unopened, so folder sizes and copies are incomplete."]
+    if asked.get("cut_short"):
+        out += ["", "The installer search was cut short, so some may be missing."]
+    return "\n".join(out)
+
+
+@tool("Fetch and read the newest crash dump Luma saved, for working out why a homebrew build crashed. Given the build's .elf, it also names the functions and lines involved.",
+      {"program": S("Full PC path of the .elf the crashed build came from. Line numbers need it compiled with -g.")}, changes=True)
+def latest_crash(program=None):
     try:
         found = newest("/luma/dumps/arm11", ".dmp")
     except Problem as e:
@@ -592,7 +924,7 @@ def latest_crash():
         return "There are no crash dumps on the SD card."
     p = fetch_new(found[0]["path"])
     info = read_crash(p.read_bytes())
-    return f"{found[0]['path']} (the newest of {len(found)}), saved to {p}\n" + (json.dumps(info, indent=1) if info else "I couldn't read its format, but the file is there.")
+    return f"{found[0]['path']} (the newest of {len(found)}), saved to {p}\n" + (explain_crash(p.read_bytes(), program) + "\n" if program else "") + (json.dumps(info, indent=1) if info else "I couldn't read its format, but the file is there.")
 
 
 @tool("Show the newest screenshots taken with Luma's Rosalina menu.", {"count": N("How many, up to 6")})
@@ -609,6 +941,37 @@ def screenshots(count=2):
             png.write_bytes(data)
         out += [f"{i['path']}, saved to {png}", {"png": data}]
     return out
+
+
+@tool("Copy every screenshot this PC doesn't have yet, as PNG. Leaves the originals on the SD card. A long run pauses: call it again to carry on.", changes=True)
+def sync_screenshots():
+    base, start, new, bad = DOWNLOADS / "screenshots", time.monotonic(), 0, []
+    try:
+        found = [i["name"] for i in listing("/luma/screenshots")[0] if not i.get("folder") and i["name"].lower().endswith(".bmp")]
+    except Problem as e:
+        if "no folder" not in str(e):
+            raise
+        found = []
+    todo = [n for n in sorted(found) if not (base / (safe_name(n[:-4]) + ".png")).exists()]
+    base.mkdir(parents=True, exist_ok=True)
+    for k, n in enumerate(todo):
+        if time.monotonic() - start > BUDGET:
+            return f"Copied {new} to {base}. Paused with {len(todo) - k} to go: call sync_screenshots again to carry on."
+        raw = base / (safe_name(n) + ".new")
+        raw.unlink(missing_ok=True)
+        try:
+            data = bmp_to_png(fetch(f"/luma/screenshots/{n}", raw).read_bytes())
+            tmp = raw.with_suffix(".png-part")
+            tmp.write_bytes(data)
+            os.replace(tmp, base / (safe_name(n[:-4]) + ".png"))
+            new += 1
+        except Problem as e:
+            if NOT_FOUND in str(e) or "dropped" in str(e):
+                raise
+            bad.append(f"{n}: {e}")
+        finally:
+            raw.unlink(missing_ok=True)
+    return "\n".join([f"Copied {new} new screenshots to {base}. {len(found) - len(todo)} were already there."] + [f"  skipped {x}" for x in bad])
 
 
 @tool("List the Luma game patches on the SD card.")

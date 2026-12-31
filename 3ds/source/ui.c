@@ -18,7 +18,8 @@
 
 typedef enum { MOOD_IDLE, MOOD_SLEEP, MOOD_WAVE, MOOD_JOG, MOOD_CHEER, MOOD_WORRY } Mood;
 
-static bool since(uint64_t now, uint64_t at, uint64_t ms) { return at && now >= at && now - at < ms; }
+// The network thread can stamp a time just after this frame read the clock, so "later than now" counts as now.
+static bool since(uint64_t now, uint64_t at, uint64_t ms) { return at && (now < at || now - at < ms); }
 
 static Mood mood(uint64_t now)
 {

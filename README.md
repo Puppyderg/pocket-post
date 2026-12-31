@@ -72,8 +72,9 @@ In Git Bash, set `MSYS_NO_PATHCONV=1` first, or it rewrites paths that start wit
 | Files | List, search, copy both ways, make folders, move, delete |
 | Titles | List, install from the PC or SD card, launch, uninstall |
 | Saves | Back up and restore. Backups go in `/3ds/PocketPost-saves` |
-| Homebrew | Install a new build, launch it, then read the crash dump if it crashed |
-| Extras | Luma screenshots and game patches, battery and space, notes for the panda to deliver |
+| Homebrew | Install a new build, launch it, then read the crash dump if it crashed. Give it the matching `.elf` (built with `-g`) to see the function and line |
+| On your PC | Keep dated copies of every save, copy new Luma screenshots as PNGs, and get a report of what fills the SD card (it deletes nothing) |
+| Extras | Game patches, battery and space, notes for the panda to deliver |
 
 ![Every screen, as drawn by the test build](art/screens-preview.png)
 
