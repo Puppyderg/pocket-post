@@ -28,7 +28,7 @@ blob += bytes(-(HEAD + len(blob)) % 16)
 load = struct.pack("<3I", 0xE3A00000, 0xE12FFF1E, 0xE320F000) + bytes(128 - 12)     # Luma runs this over the code to check it; ours returns 0
 load_at = HEAD + len(blob)
 code_at = load_at + len(load)
-FLAGS = 1 | 1 << 2 | 1 << 7 | 1 << 8 | 1 << 9      # has a load check, 2 MB of memory, no swap file, private memory, homebrew too (Luma skips it silently otherwise)
+FLAGS = 1 | 1 << 2 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 9      # has a load check, 2 MB of memory, handles closing itself, no swap file, private memory, homebrew too (Luma skips it silently otherwise)
 head = b"3GX$0002" + struct.pack("<IHH", 0x00000100, HEAD, 0) + struct.pack("<8I", *lines) + struct.pack("<II8I", FLAGS, 0, *[0] * 8)
 head += struct.pack("<10I", code_at, code_at + len(code), code_at + len(code), len(code), 0, 0, max(0, end - len(code)), load_at, 0, 0) + bytes(8 + 12)
 assert len(head) == HEAD, len(head)

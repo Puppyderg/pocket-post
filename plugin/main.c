@@ -1,12 +1,13 @@
 // Pocket Post inside any game: a Luma plugin that lets a paired PC see both screens.
-// It only looks. It reads the picture the display hardware is showing and never touches the game's memory or buttons.
+// It only looks. It reads the picture the display hardware is showing.
+// The one thing it changes in the running game (never on the card) is where it exits: the network has to be closed before that.
+// A game whose exit can't be found is left alone, without a network.
 #include <3ds.h>
 #include <stdio.h>
 #include <string.h>
 
-typedef struct { u32 magic, version, heap, heap_size, size, everywhere; vs32 *event, *reply; } Header;      // what Luma tells a plugin
+typedef struct { u32 magic, version, heap, heap_size, size; } Header;      // what Luma tells a plugin
 #define HEADER ((Header *)0x07000000)
-enum { WAITING = -1, FINE = 0, LEAVING = 4 };
 
 bool pp_start(const char *name); void pp_stop(void); void pp_log(const char *fmt, ...); bool pp_save_shot(int which, const char *path);
 extern bool pp_soc_failed; extern char *fake_heap_start, *fake_heap_end; extern u32 __bss_start__[], __bss_end__[];
@@ -20,20 +21,26 @@ static void note(const char *what, Result r)
     if (f) { fprintf(f, "%s %08lX\n", what, (unsigned long)r); fclose(f); }
 }
 
-// Luma waits for this before it takes the plugin's memory away, so the network has to be closed first.
-static void leave(void)
+static volatile bool s_leave, s_gone; static int s_exits;
+static bool pause_for(int ms) { for (; ms > 0 && !s_leave; ms -= 50) svcSleepThread(50000000LL); return !s_leave; }
+
+// The game's own exit comes here, on one of its threads, so only plain system calls. Once a process really starts exiting its
+// other threads are stopped at once, and an open network then leaves the console stuck on "closing software".
+static void __attribute__((noreturn)) before_exit(void)
 {
-    Handle port = 0; u32 *b = getThreadCommandBuffer();
-    for (int i = 0; i < 50 && *HEADER->reply != WAITING; i++) svcSleepThread(10000000LL);
-    *HEADER->reply = FINE;
-    if (R_FAILED(svcConnectToPort(&port, "plg:ldr"))) return;
-    b[0] = IPC_MakeHeader(9, 0, 0);
-    if (R_SUCCEEDED(svcSendSyncRequest(port)) && R_SUCCEEDED((Result)b[1])) { Handle arbiter = b[3]; svcArbitrateAddress(arbiter, (u32)HEADER->reply, ARBITRATION_SIGNAL, 1, 0); svcCloseHandle(arbiter); }
-    svcCloseHandle(port);
+    s_leave = true;
+    for (int i = 0; i < 250 && !s_gone; i++) svcSleepThread(20000000LL);
+    svcExitProcess(); __builtin_unreachable();
 }
 
-static bool leaving(void) { return HEADER->event && *HEADER->event == LEAVING; }
-static bool pause_for(int ms) { for (; ms > 0 && !leaving(); ms -= 50) svcSleepThread(50000000LL); return !leaving(); }
+static void find_exits(void)            // "svc 3; bx lr" in the game's code becomes a jump to before_exit
+{
+    MemInfo m; PageInfo p;
+    if (R_FAILED(svcQueryMemory(&m, &p, 0x00100000)) || m.base_addr > 0x00100000) return;
+    for (u32 *c = (u32 *)0x00100000, *end = (u32 *)(m.base_addr + m.size) - 1; c < end; c++)
+        if (c[0] == 0xEF000003 && c[1] == 0xE12FFF1E) { c[0] = 0xE51FF004; c[1] = (u32)before_exit; s_exits++; }
+    __asm__ volatile("svc 0x92\n svc 0x94" ::: "r0", "r1", "r2", "r3", "r12", "lr", "memory", "cc");     // Luma's: flush data, forget old instructions
+}
 
 static void run(void *x)
 {
@@ -42,7 +49,8 @@ static void run(void *x)
     if (pause_for(3000)) {                              // let the game get going first
         if (R_SUCCEEDED(r = srvInit()) && R_SUCCEEDED(r = fsInit())) sd = R_SUCCEEDED(r = archiveMountSdmc());
         if (sd) {
-            on = pp_start("A game with the Pocket Post plugin");
+            note("exits found", s_exits);
+            on = s_exits && pp_start("A game with the Pocket Post plugin");
             note(on ? pp_soc_failed ? "running, network not opened" : "running" : "not running", r);
             if (on) pp_log("The game itself isn't changed. Only its screens can be seen.");
             if ((!on || pp_soc_failed) && pause_for(15000)) {
@@ -53,8 +61,8 @@ static void run(void *x)
     }
     while (pause_for(1000)) {}
     if (on) pp_stop();
-    if (sd) archiveUnmountAll();
-    leave();
+    if (sd) { note("closed the network", 0); archiveUnmountAll(); }
+    s_gone = true;
     svcExitThread();
 }
 
@@ -62,6 +70,7 @@ void begin(void)            // on the game's own first thread, before the game: 
 {
     Handle t; for (u32 *p = __bss_start__; p < __bss_end__; p++) *p = 0;
     fake_heap_start = (char *)HEADER->heap; fake_heap_end = fake_heap_start + HEADER->heap_size;
+    find_exits();
     if (R_SUCCEEDED(svcCreateThread(&t, run, 0, (u32 *)(s_stack + sizeof s_stack), 0x20, -2))) svcCloseHandle(t);
 }
 
