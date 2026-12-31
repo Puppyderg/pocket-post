@@ -28,6 +28,7 @@ void pp_hidScanInput(void);
 u32 pp_hidKeysHeld(void), pp_hidKeysDown(void), pp_hidKeysUp(void), pp_hidKeysDownRepeat(void);
 void pp_hidTouchRead(touchPosition *p);
 void pp_hidCircleRead(circlePosition *p);
+void pp_hidCstickRead(circlePosition *p);       // New 3DS, after irrstInit
 
 #ifdef __cplusplus
 }
@@ -41,10 +42,12 @@ void pp_hidCircleRead(circlePosition *p);
 #define hidKeysDownRepeat pp_hidKeysDownRepeat
 #define hidTouchRead pp_hidTouchRead
 #define hidCircleRead pp_hidCircleRead
+#undef hidCstickRead
+#define hidCstickRead pp_hidCstickRead
 #endif
 
 #else
-#define pp_start(name) ((void)(name), false)
+static inline bool pp_start(const char *name) { (void)name; return false; }
 #define pp_stop() ((void)0)
 #define pp_log(...) ((void)0)
 #define pp_value(name, value) ((void)(value))

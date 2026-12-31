@@ -490,8 +490,8 @@ class T(unittest.TestCase):
         shutil.rmtree(d)
 
     def test_steps_and_debug_script(self):
-        self.assertEqual(pp.read_step("A")[0][:2], (4, 1)); self.assertEqual(pp.read_step("hold L+right 9")[0][:2], (9, 528)); self.assertEqual(pp.read_step("circle -150 20 5"), [(5, 0, -150, 20, 0, 0)])
-        for bad in ("jump", "hold A", "touch 400 1", "wait 0", "circle 999 0 5", "wait x", "hold Q 5"): self.no("don't understand", pp.read_step, bad)
+        self.assertEqual(pp.read_step("A")[0][:2], (4, 1)); self.assertEqual(pp.read_step("hold L+right 9")[0][:2], (9, 528)); self.assertEqual(pp.read_step("circle -150 20 5"), [(5, 0, -150, 20, 0, 0)]); self.assertEqual(pp.read_step("cstick -90 7 5"), [(5, 0, 0, 0, 0, 0, -90, 7)])
+        for bad in ("jump", "hold A", "touch 400 1", "wait 0", "circle 999 0 5", "cstick 0 999 5", "wait x", "hold Q 5"): self.no("don't understand", pp.read_step, bad)
         s = pp.debug_script("C:\\a b\\g.elf", ["main", "game.c:12"], ["p->x[2]"], "1.2.3.4"); self.assertIn('file "C:/a b/g.elf"', s); self.assertIn("break game.c:12", s)
         for bad in ("$_shell(1)", "system(x)", "a\nshell dir", "(*f)(1)", "a;b", "a[0](1)"): self.no("plain variables", pp.debug_script, "g", [], [bad], "h")
         for bad in ("main\nshell x", "a b", "-x"): self.no("isn't a function", pp.debug_script, "g", [bad], [], "h")
@@ -546,10 +546,10 @@ class Library(unittest.TestCase):
         self.assertIn(words, str(e.exception))
 
     def test_a_whole_test_run(self):
-        f = self.box / "g.cia"; f.write_bytes(cia(int(self.TID, 16))); steps = ["wait 5", "A", "picture first", "hold RIGHT 30", "touch 100 120", "expect touched 100 120", "picture moved"]
+        f = self.box / "g.cia"; f.write_bytes(cia(int(self.TID, 16))); steps = ["wait 5", "A", "picture first", "hold RIGHT 30", "touch 100 120", "expect touched 100 120", "cstick -90 7 5", "expect stick -90 7", "picture moved"]
         t = pp.test_game("walk", steps, local_path=str(f)); self.assertIn("PASSED", t); self.assertEqual(t.count("SAVED"), 4); self.assertIn("frames a second", t); self.assertIn("colour 1", t); self.assertIn("speed = 2", t)
         t = pp.test_game("walk", steps, title=self.TID); self.assertIn("PASSED", t); self.assertEqual(t.count("0.00%"), 4)
-        t = pp.test_game("walk", steps[:3] + ["hold LEFT 60"] + steps[6:] + ["expect nonsense"], title=self.TID); self.assertIn("FAILED", t); self.assertIn("FAIL  moved-top", t); self.assertIn("FAIL  the log says 'nonsense'", t)
+        t = pp.test_game("walk", steps[:3] + ["hold LEFT 60"] + steps[8:] + ["expect nonsense"], title=self.TID); self.assertIn("FAILED", t); self.assertIn("FAIL  moved-top", t); self.assertIn("FAIL  the log says 'nonsense'", t)
         self.assertTrue((self.box / "got/tests/walk/moved-top.changes.png").exists()); self.assertIn("The last run's log", pp.game_log()); self.assertIn("colour 1", pp.game_log(title=self.TID))
 
     def test_by_hand(self):

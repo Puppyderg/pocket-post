@@ -25,7 +25,7 @@ It only answers PCs already paired with Pocket Post on the same console. **It is
 
 3. If you build a CIA, its `.rsf` needs the `soc:U` service and `DirectSdmc` file access.
 
-The header takes over `aptMainLoop` and the `hid` button, touch and Circle Pad calls. That is how it counts frames and presses buttons for you. The C-Stick is not covered.
+The header takes over `aptMainLoop` and the `hid` button, touch, Circle Pad and C-Stick calls. That is how it counts frames and presses buttons for you. A second thread that watches the buttons should call the real functions, so include the header after that code.
 
 Optional: `pp_log("Loaded %d trees", n)` writes to the log, and `pp_value("trees", n)` reports a number to watch.
 

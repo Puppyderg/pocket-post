@@ -43,7 +43,7 @@ Result GSPGPU_ReadHWRegs(u32 at, u32 *d, u8 n)
 u32 osConvertVirtToPhys(const void *p) { (void)p; return 0x20000000; }
 u32 linearSpaceFree(void) { return 1000000; } u32 vramSpaceFree(void) { return 2000000; } u32 envGetHeapSize(void) { return 3000000; }
 void hidScanInput(void) {} u32 hidKeysHeld(void) { return 0; } u32 hidKeysDown(void) { return 0; } u32 hidKeysUp(void) { return 0; } u32 hidKeysDownRepeat(void) { return 0; }
-void hidTouchRead(touchPosition *p) { p->px = p->py = 0; } void hidCircleRead(circlePosition *p) { p->dx = p->dy = 0; }
+void hidTouchRead(touchPosition *p) { p->px = p->py = 0; } void hidCircleRead(circlePosition *p) { p->dx = p->dy = 0; } void irrstCstickRead(circlePosition *p) { p->dx = p->dy = 0; }
 struct mallinfo mallinfo(void) { return (struct mallinfo){ 12345 }; }
 void *memalign(size_t a, size_t n) { (void)a; return malloc(n); }
 
@@ -57,6 +57,8 @@ int main(int c, char **v)
         pp_hidScanInput(); touchPosition t;
         if (pp_hidKeysDown() & KEY_A) pp_log("colour %d", ++colour);
         if (pp_hidKeysDown() & KEY_TOUCH) { pp_hidTouchRead(&t); pp_log("touched %d %d", t.px, t.py); }
+        circlePosition s; pp_hidCstickRead(&s);
+        if (pp_hidKeysDown() & KEY_CSTICK_LEFT) pp_log("stick %d %d", s.dx, s.dy);
         if (pp_hidKeysHeld() & KEY_DRIGHT) x++;
         if (pp_hidKeysHeld() & KEY_DLEFT) x--;
         if (pp_hidKeysHeld() & KEY_Y) { pp_log("frozen"); while (GetFileAttributesA("unstick") == INVALID_FILE_ATTRIBUTES) Sleep(20); }

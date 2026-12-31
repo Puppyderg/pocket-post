@@ -108,7 +108,7 @@ static void hmac_sha256(const uint8_t *key, size_t kn, const uint8_t *msg, size_
 // ---------------------------------------------------------------- state
 
 typedef struct { char id[17]; uint8_t key[32]; uint64_t count; } Pair;
-typedef struct { uint16_t frames, touch_x, touch_y; int16_t cx, cy; uint32_t keys; } Step;
+typedef struct { uint16_t frames, touch_x, touch_y; int16_t cx, cy, sx, sy; uint32_t keys; } Step;
 typedef struct { const uint8_t *from; uint8_t *copy; uint32_t size; uint16_t width, height; uint8_t format; uint32_t stride; } Shot;
 
 static LightLock s_lock = 1;         // unlocked, in case the game reads buttons before pp_start
@@ -209,6 +209,10 @@ void pp_hidScanInput(void)
         if (s_now.cx < -40) now |= KEY_CPAD_LEFT;
         if (s_now.cy > 40) now |= KEY_CPAD_UP;
         if (s_now.cy < -40) now |= KEY_CPAD_DOWN;
+        if (s_now.sx > 40) now |= KEY_CSTICK_RIGHT;
+        if (s_now.sx < -40) now |= KEY_CSTICK_LEFT;
+        if (s_now.sy > 40) now |= KEY_CSTICK_UP;
+        if (s_now.sy < -40) now |= KEY_CSTICK_DOWN;
         if (++s_step_at >= s_now.frames) { s_step++; s_step_at = 0; }
     }
     LightLock_Unlock(&s_lock);
@@ -221,6 +225,7 @@ u32 pp_hidKeysUp(void) { return s_up; }
 u32 pp_hidKeysDownRepeat(void) { return hidKeysDownRepeat() | s_down; }
 void pp_hidTouchRead(touchPosition *p) { hidTouchRead(p); if (s_playing && s_now.keys & KEY_TOUCH) { p->px = s_now.touch_x; p->py = s_now.touch_y; } }
 void pp_hidCircleRead(circlePosition *p) { hidCircleRead(p); if (s_playing) {      /* even at rest, so a drifting stick can't change a test */ p->dx = s_now.cx; p->dy = s_now.cy; } }
+void pp_hidCstickRead(circlePosition *p) { irrstCstickRead(p); if (s_playing) { p->dx = s_now.sx; p->dy = s_now.sy; } }
 
 // ---------------------------------------------------------------- answers
 
@@ -327,17 +332,18 @@ static void do_screen(Req *r)
     free(s.copy); s_shoot = 0;
 }
 
-// Button presses to play back, one frame at a time: frames.keys.cx.cy.tx.ty~frames...  (keys in hex)
+// Button presses to play back, one frame at a time: frames.keys.cx.cy.tx.ty~frames...  (keys in hex; .sx.sy may follow for the C-Stick)
 static void do_play(Req *r)
 {
     static char s[1500]; static Step in[STEPS]; int n = 0; unsigned long total = 0;
     if (!param(r, "s", s, sizeof s)) { json(r, 400, "{\"error\":\"No steps.\"}"); return; }
     for (char *p = strtok(s, "~"); p; p = strtok(NULL, "~")) {
-        unsigned f, k, tx, ty; int cx, cy;
-        if (n == STEPS || sscanf(p, "%u.%x.%d.%d.%u.%u", &f, &k, &cx, &cy, &tx, &ty) != 6 || !f || f > 3600 || abs(cx) > 160 || abs(cy) > 160 || tx > 319 || ty > 239) {
+        unsigned f, k, tx, ty; int cx, cy, sx = 0, sy = 0;
+        int got = sscanf(p, "%u.%x.%d.%d.%u.%u.%d.%d", &f, &k, &cx, &cy, &tx, &ty, &sx, &sy);
+        if (n == STEPS || (got != 6 && got != 8) || abs(sx) > 160 || abs(sy) > 160 || !f || f > 3600 || abs(cx) > 160 || abs(cy) > 160 || tx > 319 || ty > 239) {
             json(r, 400, "{\"error\":\"Those steps can't be played.\"}"); return;
         }
-        in[n++] = (Step){ f, tx, ty, cx, cy, k }; total += f;
+        in[n++] = (Step){ f, tx, ty, cx, cy, sx, sy, k }; total += f;
     }
     LightLock_Lock(&s_lock);
     memcpy(s_steps, in, n * sizeof *in); s_step = 0; s_step_at = 0; s_nsteps = n;

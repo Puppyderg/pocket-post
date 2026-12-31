@@ -1127,7 +1127,7 @@ def send_message(text):
 
 BUTTONS = {"a": 1, "b": 2, "select": 4, "start": 8, "right": 16, "left": 32, "up": 64, "down": 128, "r": 256, "l": 512, "x": 1024, "y": 2048, "zl": 1 << 14, "zr": 1 << 15}
 STEP_HELP = ("Steps in order, played frame by frame: 'A' taps a button, 'hold RIGHT 60' holds one (or A+B) for 60 frames, 'circle 150 0 60' pushes the Circle Pad "
-             "(x and y up to 155), 'touch 160 120' or 'touch 160 120 30' touches the bottom screen, 'wait 60' waits.")
+             "(x and y up to 155), 'cstick 150 0 60' the C-Stick, 'touch 160 120' or 'touch 160 120 30' touches the bottom screen, 'wait 60' waits.")
 
 
 def L(about): return {"type": "array", "items": {"type": "string"}, "description": about}
@@ -1138,14 +1138,16 @@ def step_list(steps):
 
 
 def read_step(text):
-    """One step as (frames, keys, circle x, circle y, touch x, touch y) tuples."""
+    """One step as (frames, keys, circle x, circle y, touch x, touch y[, C-Stick x, y]) tuples."""
     w = text.lower().split()
     try:
-        n = [int(x) for x in w[1:]] if w[0] in ("wait", "circle", "touch") else []
+        n = [int(x) for x in w[1:]] if w[0] in ("wait", "circle", "cstick", "touch") else []
         if w[0] == "wait" and len(n) == 1:
             out = [(n[0], 0, 0, 0, 0, 0)]
         elif w[0] == "circle" and len(n) == 3:
             out = [(n[2], 0, n[0], n[1], 0, 0)]
+        elif w[0] == "cstick" and len(n) == 3:
+            out = [(n[2], 0, 0, 0, 0, 0, n[0], n[1])]
         elif w[0] == "touch" and len(n) in (2, 3):
             out = [(n[2] if len(n) == 3 else 4, 1 << 20, 0, 0, n[0], n[1]), (4, 0, 0, 0, 0, 0)]
         else:
@@ -1153,8 +1155,8 @@ def read_step(text):
             if len(w) != (3 if hold else 1):
                 raise ValueError
             out = [(int(w[2]) if hold else 4, sum(BUTTONS[k] for k in set(w[1 if hold else 0].split("+"))), 0, 0, 0, 0), (4, 0, 0, 0, 0, 0)]
-        f, _, cx, cy, tx, ty = out[0]
-        if not (1 <= f <= 3600 and abs(cx) <= 155 and abs(cy) <= 155 and 0 <= tx <= 319 and 0 <= ty <= 239):
+        f, _, cx, cy, tx, ty, *stick = out[0]
+        if not (1 <= f <= 3600 and abs(cx) <= 155 and abs(cy) <= 155 and all(abs(v) <= 155 for v in stick) and 0 <= tx <= 319 and 0 <= ty <= 239):
             raise ValueError
         return out
     except (ValueError, KeyError):
@@ -1170,7 +1172,7 @@ def play(steps):
     todo = [t for s in steps for t in read_step(s)]
     while todo:
         part, todo = todo[:50], todo[50:]
-        in_game("POST", "/play", {"s": "~".join(f"{f}.{k:x}.{a}.{b}.{x}.{y}" for f, k, a, b, x, y in part)})
+        in_game("POST", "/play", {"s": "~".join(".".join([str(f), f"{k:x}", *map(str, rest)]) for f, k, *rest in part)})
         end, last, moved = time.monotonic() + 300, -1, time.monotonic()
         while True:
             time.sleep(.1)
