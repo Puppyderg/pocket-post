@@ -64,97 +64,140 @@ static void find_exits(void)
 #define TOUCH_KEY (1u << 20)
 #define COUNT(a) (sizeof (a) / sizeof *(a))
 
-typedef struct { u32 start, size, pages[256]; } Prog;                   // a system program, and where its memory really is
-typedef struct { Prog *prog; u32 at[8], was[8], now[8]; int n; int ready; bool on; } Patch;       // ready: 0 not looked, 1 yes, -1 can't
-static Prog s_hid, s_ir; static Patch s_buttons = { .prog = &s_hid }, s_stick = { .prog = &s_ir };
+// hid and ir keep running while we change them, and may be anywhere in the code at that moment. So every change is one word, and
+// makes sense whether they see the old word or the new one. Each call we take over goes through three spare words of theirs:
+//   [0] either "jump to [2]" or what the original did, [1] how the original goes on, [2] our function
+// Taking over and letting go are then just a change of [0], and someone already inside our function still returns to the right place.
+typedef struct { u32 start, size, text; const vu32 *seen; Handle handle; } Prog;       // a system program, while we look through it
+typedef struct { vu32 *at[8]; u32 was[8], now[8]; int n, ready; bool on; } Patch;      // ready: 0 not looked, 1 yes, -1 can't
+static Patch s_buttons, s_stick;
 static vu32 s_pad __attribute__((aligned(32)));
+#define LOOK_AT 0x07600000                                              // free addresses above the plugin and below the game's heap
+#define JUMP 0xE59FF000                                                 // ldr pc, [pc]: goes to the address two words on
 
-static Result __attribute__((naked, noinline, noclone)) control_process(__attribute__((unused)) Handle p, __attribute__((unused)) u32 op, __attribute__((unused)) void *out, __attribute__((unused)) u32 in) { __asm__("svc 0xB3\n bx lr"); }       // Luma's; 4 finds a physical address. Called a thousand times a second it soon crashes, so what it says is kept
-static void __attribute__((naked, noinline, noclone)) flush_all(void) { __asm__("svc 0x92\n svc 0x94\n bx lr"); }
-static u32 physical(Handle p, u32 va) { u32 pa = 0; return R_SUCCEEDED(control_process(p, 4, &pa, va)) ? pa : 0; }
-static vu32 *own(const void *p) { u32 pa = physical(CUR_PROCESS_HANDLE, (u32)p); return pa ? PHYSICAL(pa) : NULL; }
+// Luma's own system calls. They change r1-r3 and r12, so the compiler has to see them as ordinary functions.
+Result map_ex(Handle to, u32 at, Handle from, u32 what, u32 size); Result unmap_ex(Handle p, u32 at, u32 size);
+u32 to_physical(const volatile void *p, u32 write); void flush_all(void);
+__asm__(".text\n.arm\n.balign 4\n"
+    "map_ex:\n push {r4, r5, lr}\n ldr r4, [sp, #12]\n svc 0xA0\n pop {r4, r5, pc}\n"
+    "unmap_ex:\n svc 0xA1\n bx lr\n"
+    "to_physical:\n svc 0x90\n bx lr\n"
+    "flush_all:\n svc 0x92\n svc 0x94\n bx lr\n");
+static vu32 *own(const volatile void *p) { u32 pa = to_physical(p, 0); return pa ? PHYSICAL(pa) : NULL; }
 
 // These run inside hid and ir, so they only use what is next to them. The words after each are filled in by us; 0 means "leave it".
 void hook_touch(void), hook_stick(void), hook_wait(void);
-extern u32 hole_touch[2], hole_stick[2], hole_back[1];
+extern u32 hole_touch[2], hole_stick[2];
 __asm__(".text\n.arm\n.balign 256\n"
-    "hook_touch:\n"                     // asks for the touch screen and Circle Pad: r0 where the handle is, r1 where the answer goes
+    "hook_touch:\n"                     // instead of a whole function: asks for the touch screen and Circle Pad. r0 where the handle is, r1 where the answer goes
     " push {r3-r5, lr}\n mov r5, r1\n mrc p15, 0, r4, c13, c0, 3\n mov r1, #0x10000\n str r1, [r4, #0x80]!\n ldr r0, [r0]\n svc 0x32\n"
     " cmp r0, #0\n popne {r3-r5, pc}\n ldr r1, [r4, #8]\n ldr r2, [r4, #12]\n"
     " ldr r3, hole_touch\n cmp r3, #0\n movne r1, r3\n ldr r3, hole_touch + 4\n cmp r3, #0\n movne r2, r3\n"
     " str r1, [r5]\n str r2, [r5, #4]\n ldr r0, [r4, #4]\n pop {r3-r5, pc}\n"
     "hole_touch: .word 0, 0\n"
-    "hook_stick:\n"                     // reads the C-Stick into r5
-    " push {r4, lr}\n ldr r0, [r4]\n mov r1, r5\n mov r2, #17\n mov r3, #5\n ldr r12, hole_stick\n blx r12\n pop {r4, lr}\n"
+    "hook_stick:\n"                     // instead of a call: makes it, then changes the answer, which is where r5 says
+    " push {r4, lr}\n ldr r12, hole_stick\n blx r12\n pop {r4, lr}\n"
     " ldr r12, hole_stick + 4\n cmp r12, #0\n bxeq lr\n str r12, [r5]\n mov r0, #0\n bx lr\n"
     "hole_stick: .word 0, 0\n"
-    "hook_wait:\n"                      // normally waits until the C-Stick moves; now for 6 ms at most
-    " ldr r0, [r0]\n mov r2, #0x600000\n mov r3, #0\n svc 0x24\n mov r0, #0\n ldr pc, hole_back\n"
-    "hole_back: .word 0\n .balign 4\n");
+    "hook_wait:\n"                      // instead of waiting until the C-Stick moves: 6 ms at most
+    " mov r2, #0x600000\n mov r3, #0\n svc 0x24\n mov r0, #0\n bx lr\n .balign 256\n");
 
 static vu32 *u_pad, *u_touch, *u_stick;             // s_pad and the words to fill in, where hid and ir see them
 
-static vu32 *word(Prog *g, u32 i) { u32 pa = i * 4 < g->size ? g->pages[i / 1024] : 0; return pa ? PHYSICAL(pa) + i % 1024 : NULL; }
+static void close_prog(Prog *g)
+{
+    if (g->seen) unmap_ex(CUR_PROCESS_HANDLE, LOOK_AT, g->size);
+    if (g->handle) svcCloseHandle(g->handle);
+    g->seen = NULL; g->handle = 0;
+}
 
 static Result open_prog(Prog *g, u32 title)
 {
     static u32 ids[128]; s32 n = 0; Handle p = 0; s64 v; Result r = svcGetProcessList(&n, ids, 128);
+    memset(g, 0, sizeof *g);
     if (R_FAILED(r)) return r;
     for (int i = 0; i < n && !p; i++) {
         if (R_FAILED(r = svcOpenProcess(&p, ids[i]))) { p = 0; continue; }
         if (R_FAILED(svcGetProcessInfo(&v, p, 0x10001)) || (u64)v >> 32 != 0x00040130 || ((u32)v & 0x0FFFFFFF) != title) { svcCloseHandle(p); p = 0; }
     }
     if (!p) return R_FAILED(r) ? r : -10;
-    g->size = 0;
-    for (int i = 0; i < 3; i++) if (R_SUCCEEDED(svcGetProcessInfo(&v, p, 0x10002 + i))) g->size += (u32)v;
-    if (R_SUCCEEDED(r = svcGetProcessInfo(&v, p, 0x10005)) && g->size > sizeof g->pages / 4 * 0x1000) r = -11;
+    g->handle = p;
+    for (int i = 0; i < 3; i++) if (R_SUCCEEDED(svcGetProcessInfo(&v, p, 0x10002 + i))) { g->size += (u32)v; if (!i) g->text = (u32)v; }
+    if (R_FAILED(r = svcGetProcessInfo(&v, p, 0x10005))) return r;
     g->start = (u32)v;
-    for (u32 i = 0; R_SUCCEEDED(r) && i * 0x1000 < g->size; i++) g->pages[i] = physical(p, g->start + i * 0x1000);
-    svcCloseHandle(p); flush_all(); return r;
+    if (!g->text || g->text % 0x1000 || g->size % 0x1000 || g->size > 0x200000) return -11;
+    if (R_SUCCEEDED(r = map_ex(CUR_PROCESS_HANDLE, LOOK_AT, p, g->start, g->size))) g->seen = (const vu32 *)LOOK_AT;
+    return r;
 }
 
 // Where these words are in the program, if they're there exactly `times` times.
-static bool look(Prog *g, const u32 *want, int n, u32 *at, int times)
+static bool look(Prog *g, const u32 *want, u32 n, u32 *at, int times)
 {
     int found = 0;
     for (u32 i = 0; (i + n) * 4 <= g->size; i++) {
-        int k = 0; vu32 *w;
-        while (k < n && (w = word(g, i + k)) && *w == want[k]) k++;
+        u32 k = 0; while (k < n && g->seen[i + k] == want[k]) k++;
         if (k == n) { if (found < times) at[found] = i; found++; }
     }
     return found == times;
 }
 
-static void change(Patch *p, u32 at, u32 now) { p->at[p->n] = at; p->was[p->n] = *word(p->prog, at); p->now[p->n++] = now; }
+static u32 branch(u32 kind, u32 from, u32 to) { return kind | ((to - from - 2) & 0xFFFFFF); }      // kind: 0xEA000000 b, 0xEB000000 bl
+static vu32 *place(Prog *g, u32 i) { return own(&g->seen[i]); }
 
-static Result prepare_buttons(Patch *p)
+static bool change(Patch *p, vu32 *at, u32 was, u32 now)
 {
-    static const u32 pad[] = { PAD_VA, 0x4001 }, ask[] = { 0xE92D4070, 0xE1A05001, 0xEE1D4F70, 0xE3A01801, 0xE5A41080 };
-    u32 at[2], in; Result r = open_prog(p->prog, 0x1D02); vu32 *code = own(hook_touch);
-    u_pad = own((void *)&s_pad); u_touch = own(hole_touch);
-    if (R_FAILED(r)) return r;
-    if (!u_pad || !u_touch || !code || !look(p->prog, pad, 2, at, 2)) return -20;
-    if (!look(p->prog, ask, COUNT(ask), &in, 1)) return -21;
-    change(p, at[0], (u32)u_pad); change(p, at[1], (u32)u_pad);
-    change(p, in, 0xE51FF004); change(p, in + 1, (u32)code);            // jump
-    return 0;
+    if (!at || *at != was) return false;
+    p->at[p->n] = at; p->was[p->n] = was; p->now[p->n++] = now; return true;
 }
 
-static Result prepare_stick(Patch *p)
+// Sends the instruction at `at` through spare words `spare`. first, then: what the original did and how it goes on.
+static bool divert(Prog *g, Patch *p, u32 spare, u32 at, u32 kind, u32 first, u32 then, void (*to)(void))
+{
+    vu32 *a = place(g, spare), *b = place(g, spare + 1), *c = place(g, spare + 2), *to_ = own((const void *)to);
+    if (!a || !b || !c || !to_) return false;
+    *a = first; *b = then; *c = (u32)to_;
+    return change(p, a, first, JUMP) && change(p, place(g, at), g->seen[at], branch(kind, at, spare));
+}
+
+// The end of a program's last code page is unused. A game that ran earlier may have left our words there, resting.
+static u32 spare_words(Prog *g, u32 n, const u32 *ours)
+{
+    u32 at = g->text / 4 - n; bool zero = true, left = true;
+    for (u32 i = 0; i < n; i++) { u32 w = g->seen[at + i]; if (w) zero = false; if (i % 3 != 2 && w != ours[i]) left = false; }
+    for (u32 i = 1; i <= 4; i++) if (g->seen[at - i]) return 0;         // clear of whatever comes before
+    return zero || left ? at : 0;
+}
+
+static Result prepare_buttons(Patch *p, Prog *g)
+{
+    static const u32 pad[] = { PAD_VA, 0x4001 }, ask[] = { 0xE92D4070, 0xE1A05001, 0xEE1D4F70, 0xE3A01801, 0xE5A41080 };
+    u32 at[2], in, free_; Result r = open_prog(g, 0x1D02);
+    if (R_FAILED(r)) return r;
+    u_pad = own(&s_pad); u_touch = own(hole_touch);
+    if (!u_pad || !u_touch || !look(g, pad, 2, at, 2)) return -20;
+    if (!look(g, ask, COUNT(ask), &in, 1) || in * 4 >= g->text) return -21;
+    u32 rest[3] = { ask[0], branch(0xEA000000, g->text / 4 - 2, in + 1), 0 };
+    if (!(free_ = spare_words(g, 3, rest))) return -22;
+    if (!divert(g, p, free_, in, 0xEA000000, rest[0], rest[1], hook_touch)) return -23;
+    *u_pad = PAD_REG;
+    return change(p, place(g, at[0]), PAD_VA, (u32)u_pad) && change(p, place(g, at[1]), PAD_VA, (u32)u_pad) ? 0 : -24;
+}
+
+static Result prepare_stick(Patch *p, Prog *g)
 {
     static const u32 read[] = { 0xE5940000, 0xE1A01005, 0xE3A03005, 0xE3A02011 }, wait[] = { 0xE5900000, 0xEF000024, 0xE1B01FA0, 0xE1A0A000 };
-    u32 in, w, bl; Result r = open_prog(p->prog, 0x3302); vu32 *code = own(hook_stick), *pause = own(hook_wait), *back = own(hole_back);
-    u_stick = own(hole_stick);
+    u32 in, w, bl, call, up, free_; Result r = open_prog(g, 0x3302);
     if (R_FAILED(r)) return r;
-    if (!code || !pause || !u_stick || !back || !look(p->prog, read, COUNT(read), &in, 1)) return -30;
-    if (!look(p->prog, wait, COUNT(wait), &w, 1)) return -31;
-    bl = *word(p->prog, in + 4);
-    if (bl >> 24 != 0xEB) return -32;
-    u_stick[0] = p->prog->start + (in + 4) * 4 + 8 + (u32)((s32)(bl << 8) >> 6);
-    back[0] = p->prog->start + (w + 2) * 4;
-    change(p, in, 0xE59FC004); change(p, in + 1, 0xE12FFF3C); change(p, in + 2, 0xEA000001); change(p, in + 3, (u32)code);      // call, then step over the address
-    change(p, w, 0xE51FF004); change(p, w + 1, (u32)pause);
-    return 0;
+    if (!(u_stick = own(hole_stick)) || !look(g, read, COUNT(read), &in, 1)) return -30;
+    if (!look(g, wait, COUNT(wait), &w, 1)) return -31;
+    in += 4; bl = g->seen[in]; call = in + 2 + (u32)((s32)(bl << 8) >> 8);
+    if (bl >> 24 != 0xEB || call * 4 >= g->text || in * 4 >= g->text || w * 4 >= g->text) return -32;
+    for (up = 1; up < 0x400 && up <= w && (g->seen[w - up] & 0xFFFF4400) != 0xE92D4400; up++) ;       // a call here is only safe in a function that has saved r10 and lr
+    if (up == 0x400 || up > w) return -33;
+    u32 at = g->text / 4 - 6, rest[6] = { branch(0xEA000000, at, call), 0xE12FFF1E, 0, wait[1], 0xE12FFF1E, 0 };
+    if (!(free_ = spare_words(g, 6, rest))) return -34;
+    u_stick[0] = g->start + call * 4; u_stick[1] = 0;
+    return divert(g, p, free_, in, 0xEB000000, rest[0], rest[1], hook_stick) && divert(g, p, free_ + 3, w + 1, 0xEB000000, rest[3], rest[4], hook_wait) ? 0 : -35;
 }
 
 static void learn_touch(void);
@@ -163,14 +206,14 @@ static bool put(Patch *p)
 {
     if (p->on || p->ready < 0) return p->on;
     if (!p->ready) {
-        bool pad = p == &s_buttons; Result r = pad ? prepare_buttons(p) : prepare_stick(p);
+        static Prog g; bool pad = p == &s_buttons; Result r = pad ? prepare_buttons(p, &g) : prepare_stick(p, &g);
+        flush_all(); close_prog(&g);
         if (pad) learn_touch();
         note(pad ? "buttons, Circle Pad and touch" : "C-Stick, ZL and ZR", r);
-        if (R_FAILED(r)) { p->ready = -1; return false; }
+        if (R_FAILED(r)) { p->ready = -1; pp_log("This console's %s can't be pressed from here (%ld).", pad ? "buttons" : "C-Stick", (long)r); return false; }
         p->ready = 1;
     }
-    flush_all();
-    for (int i = 0; i < p->n; i++) *word(p->prog, p->at[i]) = p->now[i];
+    for (int i = 0; i < p->n; i++) *p->at[i] = p->now[i];               // the spare words first, then the way to them
     flush_all(); return p->on = true;
 }
 
@@ -178,10 +221,10 @@ static void put_back(void)
 {
     bool any = s_buttons.on || s_stick.on;
     for (Patch *p = &s_buttons; p; p = p == &s_buttons ? &s_stick : NULL) {
-        for (int i = 0; p->on && i < p->n; i++) *word(p->prog, p->at[i]) = p->was[i];
+        for (int i = p->n; p->on && i--; ) *p->at[i] = p->was[i];
         p->on = false;
     }
-    if (any) { flush_all(); svcSleepThread(30000000LL); }               // until neither can still be in our code
+    if (any) { flush_all(); svcSleepThread(50000000LL); }               // until neither can still be in our code
 }
 
 // Each console's touch screen is measured in the factory and in System Settings: two points, as raw numbers and as pixels.
