@@ -1125,9 +1125,9 @@ def send_message(text):
 
 # ------------------------------------------------------------------ your own test builds (see library/)
 
-BUTTONS = {"a": 1, "b": 2, "select": 4, "start": 8, "right": 16, "left": 32, "up": 64, "down": 128, "r": 256, "l": 512, "x": 1024, "y": 2048, "zl": 1 << 14, "zr": 1 << 15}
+BUTTONS = {"a": 1, "b": 2, "select": 4, "start": 8, "right": 16, "left": 32, "up": 64, "down": 128, "r": 256, "l": 512, "x": 1024, "y": 2048, "zl": 1 << 14, "zr": 1 << 15, "home": 1 << 16}
 STEP_HELP = ("Steps in order, played frame by frame: 'A' taps a button, 'hold RIGHT 60' holds one (or A+B) for 60 frames, 'circle 150 0 60' pushes the Circle Pad "
-             "(x and y up to 155), 'cstick 150 0 60' the C-Stick, 'touch 160 120' or 'touch 160 120 30' touches the bottom screen, 'wait 60' waits.")
+             "(x and y up to 155), 'cstick 150 0 60' the C-Stick, 'touch 160 120' or 'touch 160 120 30' touches the bottom screen, 'wait 60' waits. HOME works only in a game with the screen plugin, which has buttons but no Circle Pad, C-Stick or touch.")
 
 
 def L(about): return {"type": "array", "items": {"type": "string"}, "description": about}

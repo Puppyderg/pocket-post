@@ -357,7 +357,6 @@ static void do_screen(Req *r)
 }
 
 // Button presses to play back, one frame at a time: frames.keys.cx.cy.tx.ty~frames...  (keys in hex; .sx.sy may follow for the C-Stick)
-#ifndef PP_PLUGIN
 static void do_play(Req *r)
 {
     static char s[1500]; static Step in[STEPS]; int n = 0; unsigned long total = 0;
@@ -368,6 +367,9 @@ static void do_play(Req *r)
         if (n == STEPS || (got != 6 && got != 8) || abs(sx) > 160 || abs(sy) > 160 || !f || f > 3600 || abs(cx) > 160 || abs(cy) > 160 || tx > 319 || ty > 239) {
             json(r, 400, "{\"error\":\"Those steps can't be played.\"}"); return;
         }
+#ifdef PP_PLUGIN
+        if (k & ~0x10FFFu || cx || cy || sx || sy) { json(r, 400, "{\"error\":\"In a game without the helper library only buttons work: A, B, X, Y, L, R, START, SELECT, the D-Pad and HOME.\"}"); return; }
+#endif
         in[n++] = (Step){ f, tx, ty, cx, cy, sx, sy, k }; total += f;
     }
     LightLock_Lock(&s_lock);
@@ -375,8 +377,6 @@ static void do_play(Req *r)
     LightLock_Unlock(&s_lock);
     json(r, 200, "{\"ok\":true,\"frames\":%lu}", total);
 }
-
-#endif
 
 static bool allowed(Req *r)
 {
@@ -434,8 +434,10 @@ static void serve(Req *r)
     else if (get && !strcmp(p, "/log")) do_log(r);
     else if (get && !strcmp(p, "/screen")) do_screen(r);
 #ifdef PP_PLUGIN
-    else json(r, 404, "{\"error\":\"The plugin inside this game can only show its screens.\"}");
-    (void)post;
+    else if (get && !strcmp(p, "/perf")) json(r, 200, "{\"frames\":%lu,\"since_frame_ms\":0,\"playing\":%s}", (unsigned long)s_frames, s_step < s_nsteps ? "true" : "false");
+    else if (post && !strcmp(p, "/play")) do_play(r);
+    else if (post && !strcmp(p, "/close")) { json(r, 200, "{\"ok\":true}"); s_close = true; }
+    else json(r, 404, "{\"error\":\"The plugin inside this game can't do that. It shows the screens, presses buttons and closes the game.\"}");
 #else
     else if (get && !strcmp(p, "/perf")) do_perf(r);
     else if (post && !strcmp(p, "/play")) do_play(r);
@@ -580,6 +582,18 @@ void pp_stop(void)
 }
 
 #ifdef PP_PLUGIN
+bool pp_closing(void) { return s_close; }
+
+// The buttons to hold for the next sixtieth of a second, if any are being played.
+bool pp_next_keys(uint32_t *keys)
+{
+    LightLock_Lock(&s_lock);
+    bool on = s_step < s_nsteps;
+    if (on) { *keys = s_steps[s_step].keys; s_frames++; if (++s_step_at >= s_steps[s_step].frames) { s_step++; s_step_at = 0; } }
+    LightLock_Unlock(&s_lock);
+    return on;
+}
+
 // Without a network: leave a picture on the SD card instead. Same layout as /screen.
 bool pp_save_shot(int which, const char *path)
 {
