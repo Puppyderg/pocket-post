@@ -27,7 +27,7 @@ import zlib
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 PORT = int(os.environ.get("POCKETPOST_PORT", 4950))
 CONFIG = Path(os.environ.get("POCKETPOST_CONFIG", Path.home() / ".pocketpost.json"))
 DOWNLOADS = Path(os.environ.get("POCKETPOST_DOWNLOADS", Path(__file__).resolve().parent.parent / "from 3DS"))

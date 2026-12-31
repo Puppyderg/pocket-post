@@ -163,23 +163,38 @@ bool pl_make_sized(const char *path, uint64_t size)
     return R_SUCCEEDED(r);
 }
 
+// The normal file service won't open Game Boy Advance saves, but the one beneath it will.
+// Luma lends out a connection to it (its system call 0xB0, operation 0).
+static Result __attribute__((naked, noinline)) borrow_service(u32 op, Handle *out, const char *name)
+{
+    (void)op; (void)out; (void)name;
+    __asm__ volatile("svc 0xB0\n bx lr");
+}
+
 int32_t pl_gba_save(uint64_t id, const char *to, uint64_t *size)
 {
     u32 where[4] = { (u32)id, (u32)(id >> 32), MEDIATYPE_SD, 1 }; static const u32 part[5] = { 1, 1, 3, 0, 0 };     // 3: the GBA save
-    Handle f; u64 at = 0; u32 got = 0; static u8 b[0x4000];
-    Result r = FSUSER_OpenFileDirectly(&f, ARCHIVE_SAVEDATA_AND_CONTENT, (FS_Path){ PATH_BINARY, sizeof where, where }, (FS_Path){ PATH_BINARY, sizeof part, part }, FS_OPEN_READ, 0);
+    static u8 b[0x4000]; Handle pxi = 0; FSPXI_Archive a; FSPXI_File f; u64 at = 0; u32 got = 0;
+    Result r = borrow_service(0, &pxi, "PxiFS0");
     if (R_FAILED(r)) return r;
-    r = FSFILE_GetSize(f, size);
-    if (R_SUCCEEDED(r) && (!*size || *size > 0x200000)) r = -1;
-    FILE *out = R_SUCCEEDED(r) ? fopen(to, "wb") : NULL;
-    if (!out && R_SUCCEEDED(r)) r = -1;
-    while (R_SUCCEEDED(r) && at < *size) {
-        r = FSFILE_Read(f, &got, at, b, sizeof b);
-        if (R_SUCCEEDED(r) && (!got || fwrite(b, 1, got, out) != got)) r = -1;
-        at += got;
+    if (R_SUCCEEDED(r = FSPXI_OpenArchive(pxi, &a, ARCHIVE_SAVEDATA_AND_CONTENT, (FS_Path){ PATH_BINARY, sizeof where, where }))) {
+        if (R_SUCCEEDED(r = FSPXI_OpenFile(pxi, &f, a, (FS_Path){ PATH_BINARY, sizeof part, part }, FS_OPEN_READ, 0))) {
+            r = FSPXI_GetFileSize(pxi, f, size);
+            if (R_SUCCEEDED(r) && (!*size || *size > 0x200000)) r = -1;
+            FILE *out = R_SUCCEEDED(r) ? fopen(to, "wb") : NULL;
+            if (!out && R_SUCCEEDED(r)) r = -1;
+            while (R_SUCCEEDED(r) && at < *size) {
+                u32 n = *size - at < sizeof b ? *size - at : sizeof b;
+                r = FSPXI_ReadFile(pxi, f, &got, at, b, n);
+                if (R_SUCCEEDED(r) && (got != n || fwrite(b, 1, n, out) != n)) r = -1;
+                at += n;
+            }
+            if (out && fclose(out) && R_SUCCEEDED(r)) r = -1;
+            FSPXI_CloseFile(pxi, f);
+        }
+        FSPXI_CloseArchive(pxi, a);
     }
-    if (out && fclose(out) && R_SUCCEEDED(r)) r = -1;
-    FSFILE_Close(f);
+    svcCloseHandle(pxi);
     return R_FAILED(r) ? r : 0;
 }
 

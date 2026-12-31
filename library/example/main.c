@@ -19,7 +19,8 @@ int main(void)
         if (down & KEY_A) { colour = (colour + 1) & 3; pp_log("Colour is now %d", colour); }
         if (down & KEY_X) { slow = 30; pp_log("Thirty slow frames"); }
         if (slow) { slow--; svcSleepThread(40000000LL); }
-        hidCircleRead(&c); x += c.dx / 50.0f; y -= c.dy / 50.0f;
+        hidCircleRead(&c);
+        if (c.dx * c.dx + c.dy * c.dy > 400) { x += c.dx / 50.0f; y -= c.dy / 50.0f; }      // a resting stick is rarely exactly 0
         if (held & KEY_DRIGHT) x += 2;
         if (held & KEY_DLEFT) x -= 2;
         if (held & KEY_DDOWN) y += 2;

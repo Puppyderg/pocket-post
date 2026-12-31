@@ -84,9 +84,9 @@ In Git Bash, set `MSYS_NO_PATHCONV=1` first, or it rewrites paths that start wit
 
 - It only works while it's open on the screen. Launching a title closes it, so you have to reopen it afterwards, unless the title is a test build with the helper library.
 - B stops a transfer. L + Y forgets every paired PC.
-- Sending usually runs at 0.2 to 0.5 MB/s, depending on the SD card. Copying back is faster, about 1.5 MB/s.
+- Sending runs at about 1 MB/s on the one console it was tried on (0.2 to 0.5 MB/s before 0.3.1). Copying back is about 1.5 MB/s.
 - From 0.3.0 it can update itself over Wi-Fi with `update_pocket_post`. A small helper app appears on the HOME Menu while that runs, then removes itself. Older versions need FBI.
-- Game Boy Advance saves can be copied off if the console allows it, but not put back. DS game cards aren't supported.
+- Game Boy Advance Virtual Console saves can be copied off, in the console's raw format, but not put back yet. DS game cards aren't supported.
 - Files copied off the console go in `from 3DS`, which git ignores. Don't publish what's in there.
 
 ## Build it

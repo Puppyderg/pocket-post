@@ -595,6 +595,7 @@ static void do_put(Req *r)
     FILE *out = fopen(tmp, "wb");
     if (!out) { fail(r, 500, "The 3DS could not write to its SD card."); return; }
     setvbuf(out, NULL, _IONBF, 0);
+    if (ftruncate(fileno(out), r->length)) rewind(out);          // room for all of it now, so the card isn't searched for space with every write; fine if refused
     job_begin(JOB_RECEIVE, base(rel), r->length);
     Source s = { r, NULL }; const char *why = NULL; uint64_t card = 0, began = pl_ms();
     int32_t err;

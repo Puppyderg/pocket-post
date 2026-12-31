@@ -220,7 +220,7 @@ u32 pp_hidKeysDown(void) { return s_down; }
 u32 pp_hidKeysUp(void) { return s_up; }
 u32 pp_hidKeysDownRepeat(void) { return hidKeysDownRepeat() | s_down; }
 void pp_hidTouchRead(touchPosition *p) { hidTouchRead(p); if (s_playing && s_now.keys & KEY_TOUCH) { p->px = s_now.touch_x; p->py = s_now.touch_y; } }
-void pp_hidCircleRead(circlePosition *p) { hidCircleRead(p); if (s_playing && (s_now.cx || s_now.cy)) { p->dx = s_now.cx; p->dy = s_now.cy; } }
+void pp_hidCircleRead(circlePosition *p) { hidCircleRead(p); if (s_playing) {      /* even at rest, so a drifting stick can't change a test */ p->dx = s_now.cx; p->dy = s_now.cy; } }
 
 // ---------------------------------------------------------------- answers
 
