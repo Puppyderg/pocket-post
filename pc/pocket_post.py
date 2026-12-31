@@ -24,7 +24,7 @@ import zlib
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 PORT = int(os.environ.get("POCKETPOST_PORT", 4950))
 CONFIG = Path(os.environ.get("POCKETPOST_CONFIG", Path.home() / ".pocketpost.json"))
 DOWNLOADS = Path(os.environ.get("POCKETPOST_DOWNLOADS", Path(__file__).resolve().parent.parent / "from 3DS"))
@@ -488,6 +488,11 @@ def peek(path, n):
     return bytes(got[:n])
 
 
+def brief_reads(status):
+    """Older consoles send the whole file, and stall for 20 seconds if we hang up early."""
+    return tuple(int(n) for n in re.findall(r"\d+", str(status.get("version", "0")))[:3]) >= (0, 2, 2)
+
+
 def cia_info(d):
     """Title id and version from the start of a CIA, or None."""
     if len(d) < 32:
@@ -875,6 +880,8 @@ def storage_report():
     have, spare, other = {t["id"]: t for t in found}, [], []
     cias.update(f for f in files if f[0].lower().endswith(".cia"))
     cias, start = sorted(cias.items(), key=lambda f: -f[1]), time.monotonic()
+    if not brief_reads(st):
+        other, cias = [(path, size, "not checked") for path, size in cias], []
     for n, (path, size) in enumerate(cias):
         if time.monotonic() - start > LOOK:
             other.append((path, size, f"not checked, like the {len(cias) - n - 1} smaller ones: out of time"))
@@ -888,8 +895,9 @@ def storage_report():
     same = {}
     for path, size in files:
         if size >= 1_000_000:
-            same.setdefault(size, []).append(path)
-    same = sorted(((k, v) for k, v in same.items() if len(v) > 1), key=lambda x: -x[0] * (len(x[1]) - 1))
+            # Game cartridges come in powers of two, so for those sizes only a matching name means anything.
+            same.setdefault((size, "" if size & (size - 1) else path.rsplit("/", 1)[-1].lower()), []).append(path)
+    same = sorted(((k[0], v) for k, v in same.items() if len(v) > 1), key=lambda x: -x[0] * (len(x[1]) - 1))
     tops = {}
     for path, size in files:
         top = "/" + path.split("/")[1] if path.count("/") > 1 else "(loose files at the top)"
@@ -906,6 +914,8 @@ def storage_report():
         out += ["", "Same size to the byte, so probably copies (contents not compared):"] + [f"  {human(k)} each: {', '.join(v[:6])}" for k, v in same[:12]]
     if dirs:
         out += ["", f"Out of time with {len(dirs)} folders unopened, so folder sizes and copies are incomplete."]
+    if not brief_reads(st):
+        out += ["", "Installers can be checked against installed titles once Pocket Post on the 3DS is 0.2.2 or newer."]
     if asked.get("cut_short"):
         out += ["", "The installer search was cut short, so some may be missing."]
     return "\n".join(out)

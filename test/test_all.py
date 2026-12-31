@@ -1,6 +1,6 @@
 """Runs the PC connector against the 3DS app's real server code (host.exe) on a pretend SD card.
 usage: python test_all.py <host.exe>          (uses port 4950 on this PC only)"""
-import atexit
+import io, atexit
 import json
 import os
 import random
@@ -385,6 +385,29 @@ class T(unittest.TestCase):
         self.assertIn("/cias/spare.cia", spare.split("already installed")[1]); self.assertIn("/cias/new.cia  (not installed)", other); self.assertRegex(other, r"probably copies[^:]*:\n.*(spare|copy)")
         self.assertTrue((SD / "cias/spare.cia").exists()); self.assertNotIn("Nintendo 3DS/", t)
         for n in ("spare.cia", "new.cia", "copy.bin"): (SD / "cias" / n).unlink()
+
+    def test_only_the_start_of_a_file(self):
+        (SD / "cias/part.bin").write_bytes(bytes(range(256)) * 40)
+        whole = io.BytesIO(); self.assertEqual(pp.call("GET", "/file", {"path": "/cias/part.bin", "length": 300}, sink=whole)["bytes"], 300)
+        self.assertEqual(whole.getvalue(), (bytes(range(256)) * 2)[:300])
+        self.assertEqual(pp.call("GET", "/file", {"path": "/cias/part.bin", "length": 99999999}, sink=io.BytesIO())["bytes"], 10240)
+        (SD / "cias/part.bin").unlink()
+
+    def test_storage_report_on_older_consoles(self):
+        (SD / "cias/old.cia").write_bytes(cia(GAME + 25 * 256, 50_000))
+        real, pp.brief_reads = pp.brief_reads, lambda st: False
+        peek, pp.peek = pp.peek, None
+        try: t = pp.storage_report()
+        finally: pp.brief_reads, pp.peek = real, peek; (SD / "cias/old.cia").unlink()
+        self.assertIn("/cias/old.cia  (not checked)", t); self.assertIn("0.2.2 or newer", t)
+        self.assertEqual([real({"version": v}) for v in ("0.2.1", "0.2.2", "0.3.0", "")], [False, True, True, False])
+
+    def test_same_size_roms_are_not_copies(self):
+        (SD / "roms/more").mkdir(parents=True, exist_ok=True)
+        for n, b in (("a.gba", 1), ("b.gba", 2), ("more/a.gba", 1)): (SD / "roms" / n).write_bytes(bytes([b]) * (1 << 20))
+        t = pp.storage_report().split("probably copies")[1]
+        self.assertIn("/roms/more/a.gba", t); self.assertNotIn("b.gba", t)
+        for n in ("a.gba", "b.gba", "more/a.gba"): (SD / "roms" / n).unlink()
 
     def test_storage_report_out_of_time(self):
         (SD / "deep/er").mkdir(parents=True, exist_ok=True); (SD / "deep/er/far.cia").write_bytes(cia(GAME + 24 * 256, 50_000))

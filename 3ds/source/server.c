@@ -513,22 +513,26 @@ static void do_search(Req *r)
 
 static void do_get(Req *r)
 {
-    char rel[PATH_MAX_], full[PATH_MAX_], h[160]; struct stat st;
+    char rel[PATH_MAX_], full[PATH_MAX_], h[160], some[24]; struct stat st;
     if (!take_path(r, "path", rel, full)) return;
     if (within(rel, APP_DIR)) { fail(r, 403, "That folder holds the pairing keys and is never sent."); return; }
     if (stat(full, &st) || S_ISDIR(st.st_mode)) { fail(r, 404, "There is no file %s.", rel); return; }
     FILE *in = fopen(full, "rb");
     if (!in) { fail(r, 500, "The 3DS could not open %s.", rel); return; }
     setvbuf(in, NULL, _IONBF, 0);
-    job_begin(JOB_SEND, base(rel), st.st_size);
+    bool part = param(r, "length", some, sizeof some);      // just the start: a look, so the panda doesn't make a delivery of it
+    if (part) { unsigned long long n = strtoull(some, NULL, 10); if (n < (unsigned long long)st.st_size) st.st_size = n; }
+    else job_begin(JOB_SEND, base(rel), st.st_size);
     int k = snprintf(h, sizeof h, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %lld\r\nConnection: close\r\n\r\n", (long long)st.st_size);
     bool ok = send_all(r->fd, h, k); uint64_t left = st.st_size;
     while (ok && left) {
         size_t n = fread(s_chunk, 1, left > CHUNK ? CHUNK : left, in);
         ok = n && send_all(r->fd, s_chunk, n);
-        left -= n; g.job_done += n;
+        left -= n; if (!part) g.job_done += n;
     }
-    fclose(in); job_end(ok);
+    fclose(in);
+    if (part) return;
+    job_end(ok);
     note(ok ? "Sent %s" : "Stopped sending %s", base(rel));
 }
 
@@ -998,11 +1002,11 @@ static int open_port(int type)
 
 static void hang_up(int fd)     // let the PC read our answer even if it was still sending
 {
-    char junk[512];
+    char junk[512]; bool done = false;
     shutdown(fd, SHUT_WR);
-    for (uint64_t until = pl_ms() + 1500; pl_ms() < until && wait_fd(fd, POLLIN, 200); ) if (recv(fd, junk, sizeof junk, 0) <= 0) break;
-    struct linger now = { 1, 0 };       // the PC has its answer; without this, closed connections pile up until the console has no room for new ones
-    setsockopt(fd, SOL_SOCKET, SO_LINGER, (char *)&now, sizeof now);
+    for (uint64_t until = pl_ms() + 1500; !done && pl_ms() < until; ) if (wait_fd(fd, POLLIN, 200)) done = recv(fd, junk, sizeof junk, 0) <= 0;
+    struct linger now = { 1, 0 };       // closed connections would pile up until the console has no room for new ones
+    if (done) setsockopt(fd, SOL_SOCKET, SO_LINGER, (char *)&now, sizeof now);      // only once the PC has hung up, or the end of our answer could be lost
     closesock(fd);
 }
 
