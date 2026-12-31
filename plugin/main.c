@@ -21,7 +21,7 @@ static void note(const char *what, Result r)
     if (f) { fprintf(f, "%s %08lX\n", what, (unsigned long)r); fclose(f); }
 }
 
-static volatile bool s_leave, s_gone; static int s_exits;
+static volatile bool s_leave, s_gone; static int s_exits, s_others; static u32 s_looked;
 static bool pause_for(int ms) { for (; ms > 0 && !s_leave; ms -= 50) svcSleepThread(50000000LL); return !s_leave; }
 
 // The game's own exit comes here, on one of its threads, so only plain system calls. Once a process really starts exiting its
@@ -37,8 +37,10 @@ static void find_exits(void)            // "svc 3; bx lr" in the game's code bec
 {
     MemInfo m; PageInfo p;
     if (R_FAILED(svcQueryMemory(&m, &p, 0x00100000)) || m.base_addr > 0x00100000) return;
+    s_looked = m.size;
     for (u32 *c = (u32 *)0x00100000, *end = (u32 *)(m.base_addr + m.size) - 1; c < end; c++)
         if (c[0] == 0xEF000003 && c[1] == 0xE12FFF1E) { c[0] = 0xE51FF004; c[1] = (u32)before_exit; s_exits++; }
+        else if ((c[0] & 0x0FFFFFFF) == 0x0F000003) s_others++;      // an exit of a shape this doesn't know
     __asm__ volatile("svc 0x92\n svc 0x94" ::: "r0", "r1", "r2", "r3", "r12", "lr", "memory", "cc");     // Luma's: flush data, forget old instructions
 }
 
@@ -49,7 +51,7 @@ static void run(void *x)
     if (pause_for(3000)) {                              // let the game get going first
         if (R_SUCCEEDED(r = srvInit()) && R_SUCCEEDED(r = fsInit())) sd = R_SUCCEEDED(r = archiveMountSdmc());
         if (sd) {
-            note("exits found", s_exits);
+            note("--- exits found", s_exits); note("other exits", s_others); note("code looked at", s_looked);
             on = s_exits && pp_start("A game with the Pocket Post plugin");
             note(on ? pp_soc_failed ? "running, network not opened" : "running" : "not running", r);
             if (on) pp_log("The game itself isn't changed. Only its screens can be seen.");
@@ -60,6 +62,7 @@ static void run(void *x)
         }
     }
     while (pause_for(1000)) {}
+    if (sd) note("the game is exiting", 0);
     if (on) pp_stop();
     if (sd) { note("closed the network", 0); archiveUnmountAll(); }
     s_gone = true;
