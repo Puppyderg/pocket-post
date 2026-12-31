@@ -568,7 +568,7 @@ def fetch_folder(path, dest):
 
 STALL = 6               # seconds without a byte before asking again
 PATIENCE = 12           # seconds to keep knocking before saying the 3DS isn't there
-LOOK = 40               # seconds the storage report spends on each kind of looking
+LOOK = 20               # seconds the storage report spends on each kind of looking
 BUDGET = 200            # seconds before a long job pauses and says how to carry on
 
 TOOLS = {}
