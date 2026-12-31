@@ -193,6 +193,15 @@ class T(unittest.TestCase):
             asked.clear(); self.no("dropped", pp.make_folder, "/cut-test"); self.assertEqual(len(asked), 1)
         finally: pp.Reply = real
 
+    def test_answer_cut_short_is_read_again(self):
+        real, cut = pp.Reply.json, []
+        def flaky(r):
+            if not cut: cut.append(1); raise ConnectionResetError("cut")
+            return real(r)
+        pp.Reply.json = flaky
+        try: self.assertIn("Battery", pp.status()); self.assertTrue(cut)
+        finally: pp.Reply.json = real
+
     def test_rubbish_requests(self):
         for t in (b"\r\n\r\n", b"GET\r\n\r\n", b"GET " + b"a" * 5000, b"GET /files?path=%zz HTTP/1.1\r\nContent-Length: -4\r\n\r\n", b"\0" * 100 + b"\r\n\r\n"):
             self.raw(t)

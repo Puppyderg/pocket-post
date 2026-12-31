@@ -133,7 +133,12 @@ def request(addr, method, path, params=None, pairing=None, body=None, size=0, si
         if r.status >= 300:
             raise Problem(r.json().get("error", f"The 3DS answered {r.status}."))
         if sink is None:
-            return r.json()
+            try:
+                return r.json()
+            except ConnectionError as e:
+                if method != "GET":
+                    raise
+                raise NoAnswer(f"The connection to the 3DS dropped ({e}).")
         left = r.length
         while left:
             data = r.f.read(min(CHUNK, left))
