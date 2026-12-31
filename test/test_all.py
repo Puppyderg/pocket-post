@@ -344,6 +344,22 @@ class T(unittest.TestCase):
         self.no("already exists", pp.add_patch, self.tid(1), str(src)); pp.add_patch(self.tid(1), str(src), True)
         self.assertEqual(pp.list_patches(), self.tid(1).upper()); pp.remove_patch(self.tid(1)); self.assertEqual(pp.list_patches(), "There are no game patches.")
 
+    def test_see_and_play(self):
+        t, d = self.tid(2), SD / "luma/plugins"; (DEV / "titles" / t).write_text("x"); f = d / t.upper() / "PocketPost.3gx"
+        self.assertIn("None yet", pp.seen_games()); self.assertIn("Turned on", pp.see_and_play(t, True)); self.assertEqual(f.stat().st_size, 5000); self.assertIn(t, pp.seen_games())
+        pp.see_and_play(t, True); mark("no-loader"); self.assertIn("loader is off", pp.see_and_play(t, "on")); self.assertIn("loader is off", pp.seen_games()); mark("no-loader", False)
+        keep = f.parent / "notes.txt"; keep.write_text("mine"); pp.see_and_play(t, False); self.assertFalse(f.exists()); self.assertTrue(keep.exists()); keep.unlink()
+        pp.see_and_play(t, True); pp.see_and_play(t, False); self.assertFalse(f.parent.exists()); pp.see_and_play(t, False)
+        f.parent.mkdir(); other = f.parent / "Cheats.3GX"; other.write_text("theirs"); self.no("someone else's", pp.see_and_play, t, True); self.assertIn("another plugin", pp.seen_games())
+        pp.see_and_play(t, False); self.assertEqual(other.read_text(), "theirs"); shutil.rmtree(f.parent)
+        self.no("not an installed", pp.see_and_play, self.tid(77), True); self.no("only goes in games", pp.see_and_play, "000400000f3c3000", True); self.no("only goes in games", pp.see_and_play, "0004000e00030800", True)
+        self.no("true or false", pp.see_and_play, t, "maybe"); (DEV / "titles" / t).unlink()
+
+    def test_plugins_are_updated(self):
+        t = self.tid(2).upper(); d = SD / "luma/plugins" / t; d.mkdir(parents=True); old = d / "PocketPost.3gx"; old.write_bytes(b"old"); (d.parent / "readme").mkdir(); stamp = d / "x.txt"; stamp.write_text("same")
+        mark("quit"); type(self).p.wait(10); mark("quit", False); type(self).p = start(); pp.SESSIONS.clear()
+        self.assertEqual(old.stat().st_size, 5000); self.assertEqual(stamp.read_text(), "same"); self.assertFalse(list((d.parent / "readme").iterdir())); shutil.rmtree(d); (d.parent / "readme").rmdir()
+
     def test_screenshots(self):
         w, h = 5, 2; row = bytes(range(15)) + b"\0"
         bmp = b"BM" + struct.pack("<IHHI", 54 + 32, 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, w, h, 1, 24, 0, 32, 0, 0, 0, 0) + row * 2

@@ -28,7 +28,7 @@ static Mood mood(uint64_t now)
     if (g.job != JOB_NONE) return MOOD_JOG;
     if (since(now, g.sad_at, 6000) || !g.online) return MOOD_WORRY;
     if (since(now, g.happy_at, 4000)) return MOOD_CHEER;
-    if (since(now, g.last_contact, 60000)) return MOOD_IDLE;
+    if (ui_games() || since(now, g.last_contact, 60000)) return MOOD_IDLE;
     return g.pairs ? MOOD_SLEEP : MOOD_IDLE;
 }
 
@@ -71,7 +71,7 @@ void ui_top(uint64_t now, float eye)
     switch (m) {
     case MOOD_IDLE:
         f = SPR_IDLE + ((t % 26) < 8 ? t % 26 : 0);
-        snprintf(say, sizeof say, g.pairs ? "Ready for the next delivery!" : "Hi! Type my code on your PC.");
+        snprintf(say, sizeof say, ui_games() ? "Which games may I peek at?" : g.pairs ? "Ready for the next delivery!" : "Hi! Type my code on your PC.");
         break;
     case MOOD_SLEEP:
         f = t < 8 ? SPR_SLEEP + t / 2 : bounce(t / 4, SPR_SLEEP + 4, SPR_SLEEP + 7);
@@ -141,8 +141,33 @@ static void note_text(const char *s, float x, float y, float w)     // wraps by 
     }
 }
 
+bool ui_games(void) { return g.games_open && g.ask != ASK_WAITING && g.job == JOB_NONE && !g.message[0]; }
+
+static void games(void)
+{
+    char a[64]; int page = g.pick / GAME_ROWS, pages = (g.ngames + GAME_ROWS - 1) / GAME_ROWS;
+    gfx_rect(0, 0, 320, 240, NIGHT); gfx_rect(0, 0, 320, 28, TEAL); gfx_rect(0, 28, 320, 2, TEAL_D);
+    gfx_text("Let Claude see and play", 10, 4, .6f, WHITE, AL_LEFT, 220);
+    card(8, 36, 304, 172);
+    if (!g.games_ready) gfx_text("Looking through your games...", 160, 110, .52f, SOFT, AL_CENTER, 0);
+    else if (!g.ngames) gfx_text("There are no games on the SD card.", 160, 110, .52f, SOFT, AL_CENTER, 0);
+    else {
+        snprintf(a, sizeof a, "%d of %d", page + 1, pages); gfx_text(a, 310, 6, .5f, 0xD6F3E8FF, AL_RIGHT, 0);
+        for (int r = 0; r < GAME_ROWS && page * GAME_ROWS + r < g.ngames; r++) {
+            int i = page * GAME_ROWS + r; float y = 42 + r * 27; const Game *m = &g.games[i];
+            if (i == g.pick) box(14, y, 292, 26, GOLD);
+            gfx_text(m->name, 24, y + 5, .5f, INK, AL_LEFT, 205);
+            if (m->seen == SEEN_OTHER) gfx_text("other plugin", 298, y + 6, .42f, i == g.pick ? INK : SOFT, AL_RIGHT, 0);
+            else { bool on = m->seen == SEEN_ON; box(258, y + 5, 40, 16, on ? TEAL : 0xA796AEFF); box(on ? 282 : 260, y + 7, 14, 12, WHITE); gfx_text(on ? "On" : "Off", 252, y + 6, .44f, on ? TEAL_D : i == g.pick ? INK : SOFT, AL_RIGHT, 0); }
+        }
+    }
+    if (g.games_ready && !g.loader) gfx_text("Luma's plugin loader is off. Turn it on: L + Down + SELECT", 160, 217, .44f, 0xFFD0C8FF, AL_CENTER, 304);
+    else { gfx_text("A  Switch", 10, 215, .46f, 0xD8CBEFFF, AL_LEFT, 0); gfx_text("Left/Right  Page", 160, 215, .46f, 0xD8CBEFFF, AL_CENTER, 0); gfx_text("B  Back", 310, 215, .46f, 0xD8CBEFFF, AL_RIGHT, 0); }
+}
+
 void ui_bottom(uint64_t now)
 {
+    if (ui_games()) { games(); return; }
     char a[96], b[32], c[32];
     gfx_rect(0, 0, 320, 240, NIGHT);
     gfx_rect(0, 0, 320, 28, TEAL); gfx_rect(0, 28, 320, 2, TEAL_D);
@@ -199,7 +224,8 @@ void ui_bottom(uint64_t now)
     else if (g.ask == ASK_NONE && g.message[0]) gfx_text("A  Thanks, little panda!", 160, 215, .5f, 0xD8CBEFFF, AL_CENTER, 0);
     else if (g.ask == ASK_NONE) {
         gfx_text("START  Close", 10, 215, .46f, 0xD8CBEFFF, AL_LEFT, 0);
-        gfx_text("X  New code", 166, 215, .46f, 0xD8CBEFFF, AL_CENTER, 0);
-        gfx_text("L+Y  Forget PCs", 310, 215, .46f, 0xD8CBEFFF, AL_RIGHT, 0);
+        gfx_text("X  New code", 122, 215, .46f, 0xD8CBEFFF, AL_CENTER, 0);
+        gfx_text("Y  Games", 198, 215, .46f, 0xD8CBEFFF, AL_CENTER, 0);
+        gfx_text("L+Y  Forget PCs", 312, 215, .46f, 0xD8CBEFFF, AL_RIGHT, 0);
     }
 }

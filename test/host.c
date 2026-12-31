@@ -23,6 +23,9 @@ void pl_sleep(int ms) { Sleep(ms); }
 bool pl_random(void *o, size_t n) { return SystemFunction036(o, n); }
 const char *pl_root(void) { return s_root; }
 bool pl_net_ready(char ip[16]) { strcpy(ip, "127.0.0.1"); return true; }
+static bool flag(const char *n);
+int pl_loader(void) { return flag("no-loader") ? 0 : 1; }
+const uint8_t *pl_plugin(size_t *n) { static const uint8_t d[5000] = "the screen plugin"; *n = sizeof d; return d; }
 static bool flag(const char *n) { char p[460]; struct stat s; snprintf(p, sizeof p, "%s/%s", s_dir, n); return !stat(p, &s); }
 uint64_t pl_free_space(void) { return flag("full") ? 1000 : 8000000000ULL; }
 uint64_t pl_total_space(void) { return 32000000000ULL; }
@@ -110,6 +113,11 @@ static void scene(const char *n)
     if (!strcmp(n, "done")) g.happy_at = t - 700;
     if (!strcmp(n, "oops")) g.sad_at = t - 1500;
     if (!strcmp(n, "mail")) { g.message_at = t - 900; strcpy(g.message, "The new build is on your console! Try the walk by the pond and tell me if it still stutters. Have fun, and don't forget to drink some water today."); }
+    if (!strncmp(n, "games", 5)) {
+        static const char *const names[] = { "3D Classics: Kid Icarus", "A game with quite a long name that has to be squeezed", "Garden Party", "Moss & Stone", "Pocket Racer", "Tiny Harbour", "Wanderisle", "Zebra" };
+        g.games_open = g.games_ready = true; g.ngames = 8; g.pick = 2; g.loader = strcmp(n, "games-off") != 0;
+        for (int i = 0; i < 8; i++) { g.games[i].id = i + 1; strcpy(g.games[i].name, names[i]); g.games[i].seen = i == 0 || i == 2 ? SEEN_ON : i == 3 ? SEEN_OTHER : SEEN_OFF; }
+    }
     if (!strcmp(n, "race")) g.last_contact = t + 5;       // stamped just after the frame read the clock
     if (!strcmp(n, "nowifi")) { g.online = false; g.ip[0] = 0; }
 }

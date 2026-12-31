@@ -74,6 +74,7 @@ In Git Bash, set `MSYS_NO_PATHCONV=1` first, or it rewrites paths that start wit
 | Saves | Back up and restore, including game cards and the extra data some games keep outside their save. Backups go in `/3ds/PocketPost-saves` |
 | Homebrew | Install a new build, launch it, then read the crash dump if it crashed. Give it the matching `.elf` (built with `-g`) to see the function and line |
 | On your PC | Keep dated copies of every save, copy new Luma screenshots as PNGs, and get a report of what fills the SD card (it deletes nothing) |
+| Any game | Turn on *see and play* for a game, and Claude can look at both screens, press buttons, move the sticks, touch the screen and close it again. Press Y in Pocket Post for the switches |
 | Your own games | With the [helper library](library/README.md): live log, speed, pictures, button presses and automatic test runs |
 | SD card | Copy it to the PC, then only what changed |
 | Extras | Game patches, battery and space, notes for the panda to deliver |
@@ -82,7 +83,9 @@ In Git Bash, set `MSYS_NO_PATHCONV=1` first, or it rewrites paths that start wit
 
 ## Good to know
 
-- It only works while it's open on the screen. Launching a title closes it, so you have to reopen it afterwards, unless the title is a test build with the helper library.
+- It only works while it's open on the screen. Launching a title closes it, so you have to reopen it afterwards, unless the title has *see and play* turned on or is a test build with the helper library.
+- *See and play* is new. It has been tried in one homebrew game and one small commercial game, on a New 3DS only. Leave it off for games you play online, and save before you let Claude close a game.
+- It needs Luma3DS 13 or so with its plugin loader turned on: hold L, press Down and SELECT, and look for *Plugin Loader*. Each switch adds or removes one file, `/luma/plugins/<title id>/PocketPost.3gx`. The game and its save are never changed. Luma loads one plugin per game, so a game that already has another is left alone.
 - B stops a transfer. L + Y forgets every paired PC.
 - Sending runs at about 1 MB/s on the one console it was tried on (0.2 to 0.5 MB/s before 0.3.1). Copying back is about 1.5 MB/s.
 - From 0.3.0 it can update itself over Wi-Fi with `update_pocket_post`. A small helper app appears on the HOME Menu while that runs, then removes itself. Older versions need FBI.
@@ -109,6 +112,7 @@ python test/test_all.py test/build/host.exe Library
 | Folder | |
 |---|---|
 | `3ds` | The console app |
+| `plugin` | The Luma plugin behind *see and play* |
 | `library` | The helper for your own games, with an example |
 | `pc` | The connector and command line |
 | `art` | Pictures |

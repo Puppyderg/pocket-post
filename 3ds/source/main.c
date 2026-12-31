@@ -12,7 +12,7 @@
 
 extern const u8 mascot_t3x[], scene_t3x[];
 extern const u32 mascot_t3x_size, scene_t3x_size;
-extern const u8 updater_cia[]; extern const u32 updater_cia_size;
+extern const u8 updater_cia[], plugin_bin[]; extern const u32 updater_cia_size, plugin_bin_size;
 
 // ---------------------------------------------------------------- platform
 
@@ -90,6 +90,16 @@ static bool read_title(FS_MediaType media, uint64_t id, Title *t)
 }
 
 bool pl_title(int i, Title *t) { return i >= 0 && (u32)i < s_count && read_title(MEDIATYPE_SD, s_ids[i], t); }
+
+const uint8_t *pl_plugin(size_t *n) { *n = plugin_bin_size; return plugin_bin; }
+
+int pl_loader(void)
+{
+    Handle h; if (R_FAILED(svcConnectToPort(&h, "plg:ldr"))) return -1;
+    u32 *c = getThreadCommandBuffer(); c[0] = IPC_MakeHeader(2, 0, 0);
+    Result r = svcSendSyncRequest(h); int on = R_FAILED(r) || R_FAILED(c[1]) ? -1 : (c[2] & 0xFF) != 0;
+    svcCloseHandle(h); return on;
+}
 
 int pl_card(Title *t)
 {
@@ -277,6 +287,21 @@ static void stop(const char *what, Result r)
 
 static void net_thread(void *arg) { (void)arg; server_run(); }
 
+static void game_keys(u32 k, touchPosition t)
+{
+    u32 again = hidKeysDownRepeat(); int n = g.ngames, p = g.pick;
+    if (k & KEY_B) { g.games_open = false; return; }
+    if (!g.games_ready || !n) return;
+    if (again & KEY_UP) p = (p + n - 1) % n;
+    if (again & KEY_DOWN) p = (p + 1) % n;
+    if ((again & KEY_RIGHT) && p / GAME_ROWS < (n - 1) / GAME_ROWS) p = p + GAME_ROWS < n ? p + GAME_ROWS : n - 1;
+    if ((again & KEY_LEFT) && p >= GAME_ROWS) p -= GAME_ROWS;
+    bool flip = k & KEY_A;
+    if ((k & KEY_TOUCH) && t.py >= 42 && t.py < 42 + GAME_ROWS * 27) { int i = p / GAME_ROWS * GAME_ROWS + (t.py - 42) / 27; if (i < n) { p = i; flip = true; } }
+    g.pick = p;
+    pl_lock(); if (flip && !g.want_flip) g.want_flip = g.games[p].id; pl_unlock();
+}
+
 static void keys(void)
 {
     hidScanInput();
@@ -290,11 +315,14 @@ static void keys(void)
         pl_unlock();
     } else if (g.job != JOB_NONE) {
         if (k & KEY_B) g.cancel = true;
+    } else if (ui_games()) {
+        game_keys(k, t);
     } else {
         if (g.message[0] && (k & (KEY_A | KEY_TOUCH))) { pl_lock(); g.message[0] = 0; pl_unlock(); }
         if (k & KEY_START) g.quit = true;
         if (k & KEY_X) g.want_new_code = true;
         if ((k & KEY_Y) && (held & KEY_L)) g.want_forget = true;
+        else if ((k & KEY_Y) && !g.message[0]) { g.games_ready = false; g.want_games = true; g.games_open = true; }
     }
 }
 

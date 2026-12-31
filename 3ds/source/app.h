@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define APP_VERSION "0.3.2"
+#define APP_VERSION "0.4.0"
 #ifndef APP_PORT
 #define APP_PORT 4950
 #endif
@@ -15,9 +15,14 @@
 #define SAVES_DIR "/3ds/PocketPost-saves"
 #define LOG_LINES 4
 #define MAX_PAIRS 8
+#define MAX_GAMES 400
+#define GAME_ROWS 6
 
 typedef enum { JOB_NONE, JOB_INSTALL, JOB_RECEIVE, JOB_SEND, JOB_SAVE, JOB_DELETE } JobKind;
+typedef enum { SEEN_OFF, SEEN_ON, SEEN_OTHER } Seen;         // is our screen plugin in this game? OTHER: someone else's plugin is
 typedef enum { ASK_NONE, ASK_WAITING, ASK_YES, ASK_NO } AskState;
+
+typedef struct { uint64_t id; char name[60]; Seen seen; } Game;
 
 typedef struct {
     bool online;                // Wi-Fi up and listening
@@ -41,6 +46,12 @@ typedef struct {
     uint64_t message_at;
 
     bool want_new_code, want_forget;
+
+    // The Games screen. The network thread fills the list and does the switching.
+    bool games_open, games_ready, want_games;
+    Game games[MAX_GAMES]; int ngames, pick;
+    uint64_t want_flip;         // a game to switch, 0 = none
+    int loader;                 // Luma's plugin loader: 1 on, 0 off, -1 can't tell
     uint64_t launch;            // title to start after closing, 0 = none
     bool quit;
 } Shared;
@@ -78,6 +89,8 @@ int32_t pl_install_finish(void);
 void pl_install_cancel(void);
 int32_t pl_uninstall(uint64_t id);
 int32_t pl_install_updater(void);            // it travels inside this app
+int pl_loader(void);                         // Luma's plugin loader: 1 on, 0 off, -1 can't tell
+const uint8_t *pl_plugin(size_t *size);      // the screen plugin, which travels inside this app
 int pl_card(Title *out);                     // the game card slot: 0 empty, 1 a 3DS game, 2 a DS game, -1 unreadable
 
 // A title's save as a folder: root is what to put in front of "/".
@@ -106,6 +119,7 @@ void pake_point(const char *code, uint8_t out[32]);
 // ---- ui.c ----
 void ui_top(uint64_t now, float eye);       // eye: -1..1 for 3D, 0 for flat
 void ui_bottom(uint64_t now);
+bool ui_games(void);                        // is the Games screen the one showing?
 
 // ---- drawing, supplied by the platform ----
 enum { SPR_IDLE = 0, SPR_SLEEP = 8, SPR_WAVE = 17, SPR_JOG = 25, SPR_CHEER = 33, SPR_WORRY = 41, SPR_PARCEL = 50 };

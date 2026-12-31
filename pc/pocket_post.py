@@ -772,7 +772,7 @@ def install_from_sd(path, replace=False):
     return f"Installed {path} (title {r['id']}{', over the old version' if r['replaced'] else ''}).{kept(r)}"
 
 
-@tool("Start an installed game or app. Pocket Post closes when it does, so nothing else works until the person opens it again. Test builds with the helper library answer the game_ tools meanwhile, and reopen Pocket Post when they close.", {"title": S(TID)}, ["title"], changes=True)
+@tool("Start an installed game or app. Pocket Post closes when it does, so nothing else works until the person opens it again. Meanwhile the game_ tools work in games with see_and_play turned on, and in test builds with the helper library; close_game brings Pocket Post back.", {"title": S(TID)}, ["title"], changes=True)
 def launch_title(title):
     call("POST", "/launch", {"id": title_id(title)})
     return "Starting it now. Pocket Post has closed; wait_for_3ds says when it's back."
@@ -1123,11 +1123,41 @@ def send_message(text):
     return "Delivered."
 
 
+# ------------------------------------------------------------------ seeing and playing any game (see plugin/)
+
+LOADER_OFF = ("Luma's plugin loader is off, so this has no effect yet. On the 3DS: hold L, press Down and SELECT together to open Luma's menu, "
+              "choose 'Plugin Loader: [Disabled]' so it says Enabled, then press B.")
+
+
+@tool("Let Claude see and play one installed game: turns the screen plugin on or off for it, from the next time it starts. The game_ tools then work in it. "
+      "It adds or removes one small file on the SD card and never changes the game or its save. Don't turn it on for games played online.",
+      {"title": S(TID), "on": B("True to turn it on, false to turn it off")}, ["title", "on"], changes=True)
+def see_and_play(title, on):
+    need("0.4.0")
+    if isinstance(on, str):         # typed by hand
+        if on.lower() not in ("true", "false", "on", "off", "yes", "no", "1", "0"):
+            raise Problem("on is true or false.")
+        on = on.lower() in ("true", "on", "yes", "1")
+    r = call("POST", "/plugin", {"id": title_id(title), "on": "1" if on else "0"})
+    if not on:
+        return "Turned off. Claude can't see or play that game the next time it starts."
+    return "Turned on, from the next time the game starts." + (" " + LOADER_OFF if r["loader"] is False else "")
+
+
+@tool("List the games Claude can see and play, and the ones that have someone else's Luma plugin.")
+def seen_games():
+    need("0.4.0")
+    r = call("GET", "/plugins")
+    names = {t["id"]: t["name"] for t in titles()[0]} if r["games"] else {}
+    lines = [f"{g['id']}  {names.get(g['id']) or '(not installed)'}{'' if g['ours'] else '  (another plugin)'}" for g in r["games"]]
+    return "\n".join((lines or ["None yet. see_and_play turns it on for a game."]) + ([LOADER_OFF] if r["loader"] is False else []))
+
+
 # ------------------------------------------------------------------ your own test builds (see library/)
 
 BUTTONS = {"a": 1, "b": 2, "select": 4, "start": 8, "right": 16, "left": 32, "up": 64, "down": 128, "r": 256, "l": 512, "x": 1024, "y": 2048, "zl": 1 << 14, "zr": 1 << 15, "home": 1 << 16}
 STEP_HELP = ("Steps in order, played frame by frame: 'A' taps a button, 'hold RIGHT 60' holds one (or A+B) for 60 frames, 'circle 150 0 60' pushes the Circle Pad "
-             "(x and y up to 155), 'cstick 150 0 60' the C-Stick, 'touch 160 120' or 'touch 160 120 30' touches the bottom screen, 'wait 60' waits. HOME works only in a game with the screen plugin.")
+             "(x and y up to 155), 'cstick 150 0 60' the C-Stick, 'touch 160 120' or 'touch 160 120 30' touches the bottom screen, 'wait 60' waits. HOME works only in a game with see_and_play turned on.")
 
 
 def L(about): return {"type": "array", "items": {"type": "string"}, "description": about}
@@ -1302,13 +1332,13 @@ def game_log(lines=100, title=None):
     return "\n".join([f"{where}:"] + text.splitlines()[-max(1, min(int(lines), 500)):])
 
 
-@tool("Measure the running test build: frame times, processor and graphics time, memory, and any numbers it reports. Needs the helper library in the game.",
+@tool("Measure the running test build: frame times, processor and graphics time, memory, and any numbers it reports. Needs the helper library in the game, or see_and_play turned on for it.",
       {"seconds": N("How long to measure, 1 to 15")})
 def game_performance(seconds=5):
     return speed_text(measure(seconds))
 
 
-@tool("See what the running test build is showing. Needs the helper library in the game.", {"screen": S("top, bottom, or both")})
+@tool("See what the running game is showing. Needs the helper library in the game, or see_and_play turned on for it.", {"screen": S("top, bottom, or both")})
 def game_screenshot(screen="both"):
     if screen not in ("top", "bottom", "both", "right"):
         raise Problem("The screen is top, bottom or both.")
@@ -1324,14 +1354,14 @@ def game_screenshot(screen="both"):
     return out
 
 
-@tool("Press buttons in the running test build, then say how it's doing. Needs the helper library in the game.", {"steps": L(STEP_HELP)}, ["steps"], changes=True)
+@tool("Press buttons in the running game. Needs the helper library in the game, or see_and_play turned on for it.", {"steps": L(STEP_HELP)}, ["steps"], changes=True)
 def game_press(steps):
     steps = step_list(steps)
     play(steps)
     return f"Played {len(steps)} steps."
 
 
-@tool("Close the running test build and go back to Pocket Post. Needs the helper library in the game.", changes=True)
+@tool("Close the running game and go back to Pocket Post. Anything the person hasn't saved in it is lost, so ask first if they have been playing. Needs the helper library in the game, or see_and_play turned on for it.", changes=True)
 def close_game():
     in_game("POST", "/close")
     SESSIONS.clear()

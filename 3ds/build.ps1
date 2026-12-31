@@ -41,6 +41,11 @@ Invoke-Tool "$Dkp\tools\bin\smdhtool.exe" @('--create', 'Pocket Post Updater', '
 Invoke-Tool $Makerom @('-f', 'cia', '-o', "$out\updater.cia", '-elf', "$out\updater.elf", '-rsf', "$out\updater.rsf", '-icon', "$out\updater.smdh", '-banner', "$out\banner.bin", '-target', 't', '-exefslogo')
 Push-Location $out
 try { cmd /c "`"$Dkp\tools\bin\bin2s.exe`" updater.cia > updater.s"; if ($LASTEXITCODE) { throw 'bin2s failed' } } finally { Pop-Location }
+& "$here\..\plugin\build.ps1" -Dkp $Dkp       # the screen plugin, which travels inside this one too
+Copy-Item "$here\..\plugin\build\PocketPost.3gx" "$out\plugin.bin"
+Push-Location $out
+try { cmd /c "`"$Dkp\tools\bin\bin2s.exe`" plugin.bin > plugin.s"; if ($LASTEXITCODE) { throw 'bin2s failed' } } finally { Pop-Location }
+Invoke-Tool $gcc ($arch + @('-c', "$out\plugin.s", '-o', "$out\plugin.o")); $objs += "$out\plugin.o"
 Invoke-Tool $gcc ($arch + @('-c', "$out\updater.s", '-o', "$out\updater.o")); $objs += "$out\updater.o"
 
 Invoke-Tool $gcc ($arch + @('-specs=3dsx.specs', '-Wl,--gc-sections') + $objs + @("-L$Dkp\libctru\lib", '-lcitro2d', '-lcitro3d', '-lctru', '-lm', '-o', "$out\PocketPost.elf"))

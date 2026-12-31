@@ -1,7 +1,7 @@
 // Pocket Post inside any game: a Luma plugin that lets a paired PC see both screens.
-// It only looks. It reads the picture the display hardware is showing.
-// It can also press buttons, and close the game to go back to Pocket Post.
-// The one thing it changes in the running game (never on the card) is where it exits: the network has to be closed before that.
+// It reads the picture the display hardware is showing, presses buttons, and closes the game to go back to Pocket Post.
+// Nothing on the card changes. In memory, it changes where the running game exits, because the network has to be closed before that,
+// and, only while pressing, where the console's button services read from.
 // A game whose exit can't be found is left alone, without a network.
 #include <3ds.h>
 #include <stdio.h>

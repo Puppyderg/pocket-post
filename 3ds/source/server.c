@@ -987,6 +987,121 @@ static void do_uninstall(Req *r)
     put(&b, ",\"backup_skipped\":%s}", !strcmp(flag, "1") ? "true" : "false"); reply_buf(r, &b);
 }
 
+// ---------------------------------------------------------------- the screen plugin
+
+// Luma loads the first .3gx it finds in /luma/plugins/<title id>/ when that game starts. Ours lets a paired PC see and play the game.
+#define PLUGIN "PocketPost.3gx"
+static void plugin_dir(uint64_t id, char *out) { snprintf(out, PATH_MAX_, "%s/luma/plugins/%016llX", pl_root(), (unsigned long long)id); }
+static bool plugin_fits(uint64_t id) { uint32_t high = id >> 32; return (high == 0x00040000 || high == 0x00040002) && id != APP_TITLE_ID && id != UPDATER_ID; }
+
+static Seen plugin_state(uint64_t id)
+{
+    char dir[PATH_MAX_]; Seen s = SEEN_OFF; plugin_dir(id, dir);
+    DIR *d = opendir(dir); if (!d) return s;
+    for (struct dirent *e; (e = readdir(d)); ) {
+        size_t n = strlen(e->d_name);
+        if (within(e->d_name, PLUGIN)) s = SEEN_ON;
+        else if (n > 4 && within(e->d_name + n - 4, ".3gx") && s == SEEN_OFF) s = SEEN_OTHER;
+    }
+    closedir(d); return s;
+}
+
+static bool plugin_write(const char *file)
+{
+    size_t n; const uint8_t *d = pl_plugin(&n);
+    FILE *f = fopen(file, "wb"); if (!f) return false;
+    bool ok = fwrite(d, 1, n, f) == n; ok = !fclose(f) && ok;
+    if (!ok) remove(file);
+    return ok;
+}
+
+static bool plugin_set(uint64_t id, bool on)
+{
+    char dir[PATH_MAX_], file[PATH_MAX_ + 20]; plugin_dir(id, dir); snprintf(file, sizeof file, "%s/" PLUGIN, dir);
+    bool ok;
+    if (on) { make_dir("/luma/plugins"); mkdir(dir, 0777); ok = plugin_write(file); }
+    else ok = !remove(file) || !exists(file);
+    if (!on || !ok) rmdir(dir);         // only goes if it's empty
+    Seen now = plugin_state(id);
+    pl_lock(); for (int i = 0; i < g.ngames; i++) if (g.games[i].id == id) g.games[i].seen = now; pl_unlock();
+    return ok;
+}
+
+static void plugin_refresh(void)       // after an update, games get the new plugin too
+{
+    char top[PATH_MAX_], file[PATH_MAX_ + 300]; size_t n; const uint8_t *d = pl_plugin(&n);
+    snprintf(top, sizeof top, "%s/luma/plugins", pl_root());
+    DIR *o = opendir(top); if (!o) return;
+    for (struct dirent *e; (e = readdir(o)); ) {
+        if (strlen(e->d_name) != 16 || strspn(e->d_name, "0123456789abcdefABCDEF") != 16) continue;
+        snprintf(file, sizeof file, "%s/%s/" PLUGIN, top, e->d_name);
+        FILE *f = fopen(file, "rb"); if (!f) continue;
+        size_t at = 0, k; bool same = true;
+        while (same && (k = fread(s_chunk, 1, CHUNK, f))) { same = at + k <= n && !memcmp(s_chunk, d + at, k); at += k; }
+        fclose(f);
+        if (!same || at != n) plugin_write(file);
+    }
+    closedir(o);
+}
+
+static int by_name(const void *a, const void *b)
+{
+    const char *x = ((const Game *)a)->name, *y = ((const Game *)b)->name;
+    for (; *x && tolower((unsigned char)*x) == tolower((unsigned char)*y); x++, y++) ;
+    return tolower((unsigned char)*x) - tolower((unsigned char)*y);
+}
+
+static void games_load(void)
+{
+    int n = pl_title_count(), k = 0; Title t;
+    for (int i = 0; i < n && k < MAX_GAMES && !g.quit; i++) {
+        if (!pl_title(i, &t) || !plugin_fits(t.id)) continue;
+        Game *a = &g.games[k++]; a->id = t.id; a->seen = plugin_state(t.id);
+        if (t.name[0]) snprintf(a->name, sizeof a->name, "%.*s", (int)sizeof a->name - 1, t.name); else snprintf(a->name, sizeof a->name, "%016llx", (unsigned long long)t.id);
+        size_t z = strlen(a->name); while (z && z == sizeof a->name - 1 && (a->name[z - 1] & 0x80)) a->name[--z] = 0;      // don't end inside a letter
+    }
+    qsort(g.games, k, sizeof *g.games, by_name);
+    pl_lock(); g.ngames = k; g.loader = pl_loader(); if (g.pick >= k) g.pick = 0; g.games_ready = true; pl_unlock();
+}
+
+static void game_flip(uint64_t id)      // from the switch on the bottom screen
+{
+    const char *name = "that game";
+    for (int i = 0; i < g.ngames; i++) if (g.games[i].id == id) name = g.games[i].name;
+    Seen s = plugin_state(id);
+    if (s == SEEN_OTHER) note("%s has another plugin", name);
+    else if (plugin_set(id, s == SEEN_OFF)) note(s == SEEN_OFF ? "Claude can see %s" : "Hidden from Claude: %s", name);
+    else note("Couldn't change %s", name);
+}
+
+static void do_plugins(Req *r)
+{
+    char id[17] = ""; Buf b = {0}; int on = pl_loader(), shown = 0; uint64_t t;
+    char top[PATH_MAX_]; snprintf(top, sizeof top, "%s/luma/plugins", pl_root());
+    put(&b, "{\"loader\":%s,\"games\":[", on < 0 ? "null" : on ? "true" : "false");
+    DIR *d = opendir(top);
+    for (struct dirent *e; d && (e = readdir(d)); ) {
+        if (strlen(e->d_name) != 16 || strspn(e->d_name, "0123456789abcdefABCDEF") != 16) continue;
+        strcpy(id, e->d_name); t = strtoull(id, NULL, 16);
+        Seen s = plugin_state(t); if (s == SEEN_OFF) continue;
+        put(&b, "%s{\"id\":\"%016llx\",\"ours\":%s}", shown++ ? "," : "", (unsigned long long)t, s == SEEN_ON ? "true" : "false");
+    }
+    if (d) closedir(d);
+    put(&b, "]}"); reply_buf(r, &b);
+}
+
+static void do_plugin(Req *r)
+{
+    char id[20] = "", want[4] = "", *e; param(r, "id", id, sizeof id); param(r, "on", want, sizeof want);
+    uint64_t t = strtoull(id, &e, 16); bool on = !strcmp(want, "1");
+    if (*e || strlen(id) != 16 || !plugin_fits(t)) { fail(r, 400, "The screen plugin only goes in games and apps."); return; }
+    if (on && !pl_title_installed(t)) { fail(r, 404, "That is not an installed game or app."); return; }
+    if (on && plugin_state(t) == SEEN_OTHER) { fail(r, 409, "That game already has someone else's plugin, and Luma only loads one. Nothing was changed."); return; }
+    if (!plugin_set(t, on)) { fail(r, 500, on ? "The plugin could not be written. Is the SD card full?" : "The plugin could not be removed."); return; }
+    note(on ? "Claude can see a game" : "Claude can't see a game now");
+    int l = pl_loader(); Buf b = {0}; put(&b, "{\"ok\":true,\"loader\":%s}", l < 0 ? "null" : l ? "true" : "false"); reply_buf(r, &b);
+}
+
 static void do_status(Req *r)
 {
     int pct; bool plug; pl_battery(&pct, &plug);
@@ -1032,7 +1147,8 @@ static void serve(Req *r)
         { "POST", "/install", do_install }, { "POST", "/launch", do_launch }, { "POST", "/delete", do_delete },
         { "POST", "/uninstall", do_uninstall }, { "POST", "/backup", do_backup }, { "POST", "/restore", do_restore },
         { "GET", "/status", do_status }, { "POST", "/message", do_message },
-        { "GET", "/card", do_card }, { "POST", "/update", do_update }, { "POST", "/speed", do_speed } };
+        { "GET", "/card", do_card }, { "POST", "/update", do_update }, { "POST", "/speed", do_speed },
+        { "GET", "/plugins", do_plugins }, { "POST", "/plugin", do_plugin } };
     if (!read_request(r)) return;
     if (!strcmp(r->path, "/hello")) { Buf b = {0}; hello(&b); reply_buf(r, &b); return; }
     if (!strcmp(r->path, "/pair") && !strcmp(r->method, "POST")) { do_pair(r); return; }
@@ -1092,9 +1208,12 @@ void server_run(void)
     snprintf(dir, sizeof dir, "%s" APP_DIR, pl_root()); mkdir(dir, 0777);
     if (!s_chunk || !s_next || !pl_random(rnd, 16)) { note("Couldn't start. Please restart me."); return; }
     hex(rnd, 16, s_session);
-    pairs_load(); new_code();
+    pairs_load(); new_code(); plugin_refresh();
     while (!g.quit) {
         char ip[16] = "";
+        if (g.want_games) { g.want_games = false; games_load(); }
+        pl_lock(); uint64_t flip = g.want_flip; pl_unlock();
+        if (flip) { game_flip(flip); pl_lock(); g.want_flip = 0; pl_unlock(); }
         if (g.want_new_code) { new_code(); g.want_new_code = false; }
         if (g.want_forget) { s_npairs = 0; note(pairs_save() ? "Forgot every paired PC" : "Couldn't update the pairings"); g.want_forget = false; }
         if (!pl_net_ready(ip) || (tcp >= 0 && strcmp(ip, g.ip))) {
