@@ -367,9 +367,6 @@ static void do_play(Req *r)
         if (n == STEPS || (got != 6 && got != 8) || abs(sx) > 160 || abs(sy) > 160 || !f || f > 3600 || abs(cx) > 160 || abs(cy) > 160 || tx > 319 || ty > 239) {
             json(r, 400, "{\"error\":\"Those steps can't be played.\"}"); return;
         }
-#ifdef PP_PLUGIN
-        if (k & ~0x10FFFu || cx || cy || sx || sy) { json(r, 400, "{\"error\":\"In a game without the helper library only buttons work: A, B, X, Y, L, R, START, SELECT, the D-Pad and HOME.\"}"); return; }
-#endif
         in[n++] = (Step){ f, tx, ty, cx, cy, sx, sy, k }; total += f;
     }
     LightLock_Lock(&s_lock);
@@ -584,12 +581,16 @@ void pp_stop(void)
 #ifdef PP_PLUGIN
 bool pp_closing(void) { return s_close; }
 
-// The buttons to hold for the next sixtieth of a second, if any are being played.
-bool pp_next_keys(uint32_t *keys)
+// What to hold for the next sixtieth of a second, if anything is being played: buttons, Circle Pad, C-Stick, touch.
+bool pp_next_keys(uint32_t *keys, int stick[4], int touch[2])
 {
     LightLock_Lock(&s_lock);
     bool on = s_step < s_nsteps;
-    if (on) { *keys = s_steps[s_step].keys; s_frames++; if (++s_step_at >= s_steps[s_step].frames) { s_step++; s_step_at = 0; } }
+    if (on) {
+        Step *p = &s_steps[s_step];
+        *keys = p->keys; stick[0] = p->cx; stick[1] = p->cy; stick[2] = p->sx; stick[3] = p->sy; touch[0] = p->touch_x; touch[1] = p->touch_y;
+        s_frames++; if (++s_step_at >= p->frames) { s_step++; s_step_at = 0; }
+    }
     LightLock_Unlock(&s_lock);
     return on;
 }

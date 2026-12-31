@@ -10,7 +10,7 @@
 typedef struct { u32 magic, version, heap, heap_size, size; } Header;      // what Luma tells a plugin
 #define HEADER ((Header *)0x07000000)
 
-bool pp_start(const char *name); void pp_stop(void); void pp_log(const char *fmt, ...); bool pp_save_shot(int which, const char *path); bool pp_closing(void); bool pp_next_keys(u32 *keys);
+bool pp_start(const char *name); void pp_stop(void); void pp_log(const char *fmt, ...); bool pp_save_shot(int which, const char *path); bool pp_closing(void); bool pp_next_keys(u32 *keys, int stick[4], int touch[2]);
 extern bool pp_soc_failed; extern char *fake_heap_start, *fake_heap_end; extern u32 __bss_start__[], __bss_end__[];
 void __sync_init(void), __system_initSyscalls(void);
 void *__service_ptr; u32 __system_runflags, __apt_appid = 0x300;       // normally set by the start-up code this plugin does without
@@ -53,71 +53,174 @@ static void find_exits(void)
 }
 
 // ---------------------------------------------------------------- pressing buttons
-// The system's hid program reads the buttons from a hardware register, whose address it keeps in two places. While buttons are
-// being played both point at s_pad instead, which gets the real buttons plus ours. They're put back as soon as the presses end.
+// Two system programs read the controls: "hid" the buttons, Circle Pad and touch screen, "ir" the C-Stick, ZL and ZR.
+// While something is being played, a few words of their code in memory lead here instead, where ours is put in place of what the
+// hardware said. Everything is put back as soon as the presses end. Luma shows all physical memory to every program, uncached,
+// from 0x80000000, so that is where the code below runs from.
 #define PHYSICAL(p) ((vu32 *)((p) | 0x80000000))
 #define PAD_VA 0x1EC46000
 #define PAD_REG (*PHYSICAL(0x10146000))
 #define HOME_KEY (1u << 16)
-static vu32 s_pad __attribute__((aligned(32))); static vu32 *s_where[2]; static bool s_ours;
+#define TOUCH_KEY (1u << 20)
+#define COUNT(a) (sizeof (a) / sizeof *(a))
 
-static Result __attribute__((naked, noinline, noclone)) control_process(__attribute__((unused)) Handle p, __attribute__((unused)) u32 op, __attribute__((unused)) void *out, __attribute__((unused)) u32 in) { __asm__("svc 0xB3\n bx lr"); }       // Luma's; 4 finds a physical address
-static void __attribute__((naked, noinline, noclone)) flush_data(void) { __asm__("svc 0x92\n bx lr"); }
+typedef struct { u32 start, size, pages[256]; } Prog;                   // a system program, and where its memory really is
+typedef struct { Prog *prog; u32 at[8], was[8], now[8]; int n; int ready; bool on; } Patch;       // ready: 0 not looked, 1 yes, -1 can't
+static Prog s_hid, s_ir; static Patch s_buttons = { .prog = &s_hid }, s_stick = { .prog = &s_ir };
+static vu32 s_pad __attribute__((aligned(32)));
+
+static Result __attribute__((naked, noinline, noclone)) control_process(__attribute__((unused)) Handle p, __attribute__((unused)) u32 op, __attribute__((unused)) void *out, __attribute__((unused)) u32 in) { __asm__("svc 0xB3\n bx lr"); }       // Luma's; 4 finds a physical address. Called a thousand times a second it soon crashes, so what it says is kept
+static void __attribute__((naked, noinline, noclone)) flush_all(void) { __asm__("svc 0x92\n svc 0x94\n bx lr"); }
 static u32 physical(Handle p, u32 va) { u32 pa = 0; return R_SUCCEEDED(control_process(p, 4, &pa, va)) ? pa : 0; }
+static vu32 *own(const void *p) { u32 pa = physical(CUR_PROCESS_HANDLE, (u32)p); return pa ? PHYSICAL(pa) : NULL; }
 
-static Result find_pad(void)
+// These run inside hid and ir, so they only use what is next to them. The words after each are filled in by us; 0 means "leave it".
+void hook_touch(void), hook_stick(void), hook_wait(void);
+extern u32 hole_touch[2], hole_stick[2], hole_back[1];
+__asm__(".text\n.arm\n.balign 256\n"
+    "hook_touch:\n"                     // asks for the touch screen and Circle Pad: r0 where the handle is, r1 where the answer goes
+    " push {r3-r5, lr}\n mov r5, r1\n mrc p15, 0, r4, c13, c0, 3\n mov r1, #0x10000\n str r1, [r4, #0x80]!\n ldr r0, [r0]\n svc 0x32\n"
+    " cmp r0, #0\n popne {r3-r5, pc}\n ldr r1, [r4, #8]\n ldr r2, [r4, #12]\n"
+    " ldr r3, hole_touch\n cmp r3, #0\n movne r1, r3\n ldr r3, hole_touch + 4\n cmp r3, #0\n movne r2, r3\n"
+    " str r1, [r5]\n str r2, [r5, #4]\n ldr r0, [r4, #4]\n pop {r3-r5, pc}\n"
+    "hole_touch: .word 0, 0\n"
+    "hook_stick:\n"                     // reads the C-Stick into r5
+    " push {r4, lr}\n ldr r0, [r4]\n mov r1, r5\n mov r2, #17\n mov r3, #5\n ldr r12, hole_stick\n blx r12\n pop {r4, lr}\n"
+    " ldr r12, hole_stick + 4\n cmp r12, #0\n bxeq lr\n str r12, [r5]\n mov r0, #0\n bx lr\n"
+    "hole_stick: .word 0, 0\n"
+    "hook_wait:\n"                      // normally waits until the C-Stick moves; now for 6 ms at most
+    " ldr r0, [r0]\n mov r2, #0x600000\n mov r3, #0\n svc 0x24\n mov r0, #0\n ldr pc, hole_back\n"
+    "hole_back: .word 0\n .balign 4\n");
+
+static vu32 *u_pad, *u_touch, *u_stick;             // s_pad and the words to fill in, where hid and ir see them
+
+static vu32 *word(Prog *g, u32 i) { u32 pa = i * 4 < g->size ? g->pages[i / 1024] : 0; return pa ? PHYSICAL(pa) + i % 1024 : NULL; }
+
+static Result open_prog(Prog *g, u32 title)
 {
-    static u32 ids[128]; s32 n = 0; Handle p = 0; s64 title, start, part; u32 size = 0; int found = 0;
-    Result r = svcGetProcessList(&n, ids, 128);
+    static u32 ids[128]; s32 n = 0; Handle p = 0; s64 v; Result r = svcGetProcessList(&n, ids, 128);
     if (R_FAILED(r)) return r;
     for (int i = 0; i < n && !p; i++) {
         if (R_FAILED(r = svcOpenProcess(&p, ids[i]))) { p = 0; continue; }
-        if (R_FAILED(svcGetProcessInfo(&title, p, 0x10001)) || (u64)title >> 32 != 0x00040130 || ((u32)title & 0x0FFFFFFF) != 0x1D02) { svcCloseHandle(p); p = 0; }
+        if (R_FAILED(svcGetProcessInfo(&v, p, 0x10001)) || (u64)v >> 32 != 0x00040130 || ((u32)v & 0x0FFFFFFF) != title) { svcCloseHandle(p); p = 0; }
     }
     if (!p) return R_FAILED(r) ? r : -10;
-    for (int i = 0; i < 3; i++) if (R_SUCCEEDED(svcGetProcessInfo(&part, p, 0x10002 + i))) size += (u32)part;
-    if (R_FAILED(r = svcGetProcessInfo(&start, p, 0x10005)) || size > 0x100000) { svcCloseHandle(p); return R_FAILED(r) ? r : -11; }
-    flush_data();
-    for (u32 at = 0; at < size; at += 0x1000) {
-        u32 pa = physical(p, (u32)start + at);
-        if (pa) for (int i = 0; i < 1023; i++) {
-            vu32 *w = PHYSICAL(pa) + i;
-            if (w[0] == PAD_VA && w[1] == 0x4001) { if (found < 2) s_where[found] = w; found++; }
-        }
+    g->size = 0;
+    for (int i = 0; i < 3; i++) if (R_SUCCEEDED(svcGetProcessInfo(&v, p, 0x10002 + i))) g->size += (u32)v;
+    if (R_SUCCEEDED(r = svcGetProcessInfo(&v, p, 0x10005)) && g->size > sizeof g->pages / 4 * 0x1000) r = -11;
+    g->start = (u32)v;
+    for (u32 i = 0; R_SUCCEEDED(r) && i * 0x1000 < g->size; i++) g->pages[i] = physical(p, g->start + i * 0x1000);
+    svcCloseHandle(p); flush_all(); return r;
+}
+
+// Where these words are in the program, if they're there exactly `times` times.
+static bool look(Prog *g, const u32 *want, int n, u32 *at, int times)
+{
+    int found = 0;
+    for (u32 i = 0; (i + n) * 4 <= g->size; i++) {
+        int k = 0; vu32 *w;
+        while (k < n && (w = word(g, i + k)) && *w == want[k]) k++;
+        if (k == n) { if (found < times) at[found] = i; found++; }
     }
-    svcCloseHandle(p);
-    if (found != 2) { s_where[0] = NULL; return -20 - found; }
+    return found == times;
+}
+
+static void change(Patch *p, u32 at, u32 now) { p->at[p->n] = at; p->was[p->n] = *word(p->prog, at); p->now[p->n++] = now; }
+
+static Result prepare_buttons(Patch *p)
+{
+    static const u32 pad[] = { PAD_VA, 0x4001 }, ask[] = { 0xE92D4070, 0xE1A05001, 0xEE1D4F70, 0xE3A01801, 0xE5A41080 };
+    u32 at[2], in; Result r = open_prog(p->prog, 0x1D02); vu32 *code = own(hook_touch);
+    u_pad = own((void *)&s_pad); u_touch = own(hole_touch);
+    if (R_FAILED(r)) return r;
+    if (!u_pad || !u_touch || !code || !look(p->prog, pad, 2, at, 2)) return -20;
+    if (!look(p->prog, ask, COUNT(ask), &in, 1)) return -21;
+    change(p, at[0], (u32)u_pad); change(p, at[1], (u32)u_pad);
+    change(p, in, 0xE51FF004); change(p, in + 1, (u32)code);            // jump
     return 0;
 }
 
-static vu32 *pad_uncached(void) { static vu32 *u; if (!u) { u32 pa = physical(CUR_PROCESS_HANDLE, (u32)&s_pad); if (pa) u = PHYSICAL(pa); } return u; }
-
-static bool take_buttons(void)
+static Result prepare_stick(Patch *p)
 {
-    if (!s_where[0]) {
-        Result r = find_pad(); note("buttons found", r);
-        if (R_FAILED(r)) return false;
+    static const u32 read[] = { 0xE5940000, 0xE1A01005, 0xE3A03005, 0xE3A02011 }, wait[] = { 0xE5900000, 0xEF000024, 0xE1B01FA0, 0xE1A0A000 };
+    u32 in, w, bl; Result r = open_prog(p->prog, 0x3302); vu32 *code = own(hook_stick), *pause = own(hook_wait), *back = own(hole_back);
+    u_stick = own(hole_stick);
+    if (R_FAILED(r)) return r;
+    if (!code || !pause || !u_stick || !back || !look(p->prog, read, COUNT(read), &in, 1)) return -30;
+    if (!look(p->prog, wait, COUNT(wait), &w, 1)) return -31;
+    bl = *word(p->prog, in + 4);
+    if (bl >> 24 != 0xEB) return -32;
+    u_stick[0] = p->prog->start + (in + 4) * 4 + 8 + (u32)((s32)(bl << 8) >> 6);
+    back[0] = p->prog->start + (w + 2) * 4;
+    change(p, in, 0xE59FC004); change(p, in + 1, 0xE12FFF3C); change(p, in + 2, 0xEA000001); change(p, in + 3, (u32)code);      // call, then step over the address
+    change(p, w, 0xE51FF004); change(p, w + 1, (u32)pause);
+    return 0;
+}
+
+static void learn_touch(void);
+
+static bool put(Patch *p)
+{
+    if (p->on || p->ready < 0) return p->on;
+    if (!p->ready) {
+        bool pad = p == &s_buttons; Result r = pad ? prepare_buttons(p) : prepare_stick(p);
+        if (pad) learn_touch();
+        note(pad ? "buttons, Circle Pad and touch" : "C-Stick, ZL and ZR", r);
+        if (R_FAILED(r)) { p->ready = -1; return false; }
+        p->ready = 1;
     }
-    if (!pad_uncached()) { note("no address for the buttons", 0); return false; }
-    *pad_uncached() = PAD_REG; flush_data();
-    for (int i = 0; i < 2; i++) *s_where[i] = (u32)pad_uncached();
-    flush_data(); return s_ours = true;
+    flush_all();
+    for (int i = 0; i < p->n; i++) *word(p->prog, p->at[i]) = p->now[i];
+    flush_all(); return p->on = true;
 }
 
-static void give_back_buttons(void)
+static void put_back(void)
 {
-    if (!s_ours) return;
-    for (int i = 0; i < 2; i++) *s_where[i] = PAD_VA;
-    flush_data(); s_ours = false;
+    bool any = s_buttons.on || s_stick.on;
+    for (Patch *p = &s_buttons; p; p = p == &s_buttons ? &s_stick : NULL) {
+        for (int i = 0; p->on && i < p->n; i++) *word(p->prog, p->at[i]) = p->was[i];
+        p->on = false;
+    }
+    if (any) { flush_all(); svcSleepThread(30000000LL); }               // until neither can still be in our code
 }
 
-static void press(u32 keys)             // for a sixtieth of a second. The register has a 0 for each button held.
+// Each console's touch screen is measured in the factory and in System Settings: two points, as raw numbers and as pixels.
+typedef struct { s16 x, y, px, py; } Point;
+static Point s_touch[2] = { { 0, 0, 0, 0 }, { 4095 * 200 / 320, 4095 * 200 / 240, 200, 200 } };      // close enough if they can't be read
+
+static void learn_touch(void)
 {
-    static bool home; bool h = keys & HOME_KEY;
+    static u8 b[16] __attribute__((aligned(4))); Point p[2]; Result r = cfguInit();
+    if (R_SUCCEEDED(r)) { r = CFGU_GetConfigInfoBlk2(sizeof b, 0x00040000, b); if (R_FAILED(r)) r = CFG_GetConfigInfoBlk4(sizeof b, 0x00040000, b); cfguExit(); }
+    memcpy(p, b, sizeof p);
+    int w = p[1].px - p[0].px, h = p[1].py - p[0].py, rw = p[1].x - p[0].x, rh = p[1].y - p[0].y;
+    if (R_SUCCEEDED(r) && w && h && rw / w >= 10 && rw / w <= 16 && rh / h >= 13 && rh / h <= 21) memcpy(s_touch, p, sizeof p);       // about 12.8 and 17 a pixel
+    else note("touch settings not read", r);
+}
+
+static u32 clamp(int v, int most) { return v < 0 ? 0 : v > most ? most : v; }
+
+static void press(u32 keys, const int stick[4], const int touch[2])     // for a sixtieth of a second
+{
+    static bool home; bool h = keys & HOME_KEY, tap = keys & TOUCH_KEY, pad = stick[0] || stick[1], more = stick[2] || stick[3] || keys & (KEY_ZL | KEY_ZR);
+    if (keys & 0xFFF || tap || pad) put(&s_buttons);
+    if (more) put(&s_stick);
+    if (s_buttons.on) {
+        *u_pad = PAD_REG & ~(keys & 0xFFF);               // the register has a 0 for each button held
+        u_touch[0] = tap ? 1 << 24 | clamp(s_touch[0].y + (touch[1] - s_touch[0].py) * (s_touch[1].y - s_touch[0].y) / (s_touch[1].py - s_touch[0].py), 4095) << 12
+                                 | clamp(s_touch[0].x + (touch[0] - s_touch[0].px) * (s_touch[1].x - s_touch[0].x) / (s_touch[1].px - s_touch[0].px), 4095) : 0;
+        u_touch[1] = pad ? clamp(2048 + stick[1] * 1488 / 156, 4095) << 12 | clamp(2048 + stick[0] * 1488 / 156, 4095) : 0;
+    }
+    if (s_stick.on) {                   // this stick's own axes are turned by an eighth
+        int x = (stick[2] + stick[3]) * 181 * 127 / (256 * 156), y = (stick[3] - stick[2]) * 181 * 127 / (256 * 156);
+        u_stick[1] = more ? clamp(128 + y, 255) << 24 | clamp(128 + x, 255) << 16 | (keys & KEY_ZR ? 0x200 : 0) | (keys & KEY_ZL ? 0x400 : 0) | 0x81 : 0x80800081;
+    }
     if (h != home) { srvPublishToSubscriber(h ? 0x204 : 0x205, 0); home = h; }
     for (u64 until = svcGetSystemTick() + SYSCLOCK_ARM11 / 60; svcGetSystemTick() < until; svcSleepThread(1000000LL))
-        if (s_ours) *pad_uncached() = PAD_REG & ~(keys & 0xFFF);
+        if (s_buttons.on) *u_pad = PAD_REG & ~(keys & 0xFFF);     // the person can still press buttons too
 }
+
+static void let_go(void) { static const int none[4]; press(0, none, none); put_back(); }
 
 // ---------------------------------------------------------------- going back to Pocket Post
 
@@ -164,10 +267,11 @@ static void run(void *x)
     }
 again:
     for (u32 keys; !s_leave && !pp_closing(); ) {
-        if (!on || !pp_next_keys(&keys)) { press(0); give_back_buttons(); pause_for(50); }
-        else { if (!s_ours && keys & 0xFFF) take_buttons(); press(keys); }
+        int stick[4], touch[2];
+        if (on && pp_next_keys(&keys, stick, touch)) press(keys, stick, touch);
+        else { let_go(); pause_for(50); }
     }
-    press(0); give_back_buttons();
+    let_go();
     bool back = !s_leave;
     if (sd) note("the game is exiting", 0);
     if (on) pp_stop();
@@ -175,8 +279,8 @@ again:
     if (back) {
         Result b = back_to_post();
         if ((u32)b == 0xC8A0CC04) {                      // the game is paused behind the HOME Menu, so go back to it first
-            for (int i = 0; i < 15; i++) press(HOME_KEY);
-            press(0); svcSleepThread(2500000000LL); b = back_to_post();
+            for (int i = 0; i < 15; i++) press(HOME_KEY, (const int[4]){ 0 }, (const int[2]){ 0 });
+            let_go(); svcSleepThread(2500000000LL); b = back_to_post();
         }
         if (sd) note("back to Pocket Post", b);
         if (R_FAILED(b)) { on = pp_start("A game with the Pocket Post plugin"); goto again; }        // stay reachable
