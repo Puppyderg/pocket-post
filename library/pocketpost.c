@@ -39,6 +39,11 @@ static void no_waiting(int fd) { fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NO
 #define LOG_SIZE 32768
 #define FRAMES 1024
 #define STEPS 128
+#ifdef PP_PLUGIN
+#define PP_LOG_END "-plugin"
+#else
+#define PP_LOG_END ""
+#endif
 #define VALUES 16
 
 // ---------------------------------------------------------------- signing
@@ -113,6 +118,7 @@ typedef struct { const uint8_t *from; uint8_t *copy; uint32_t size; uint16_t wid
 
 static LightLock s_lock = 1;         // unlocked, in case the game reads buttons before pp_start
 static volatile bool s_on, s_quit, s_close, s_back;
+bool pp_soc_failed;       // the game may be using the network itself
 static Thread s_thread; static void *s_soc; static bool s_own_soc;
 static char s_name[40], s_session[33], s_logfile[96]; static u64 s_title;
 static Pair s_pairs[8]; static int s_npairs;
@@ -155,9 +161,13 @@ void pp_value(const char *name, double v)
 
 static uint8_t *from_physical(uint32_t p)
 {
+#ifdef PP_PLUGIN
+    return (p >= 0x18000000 && p < 0x18600000) || (p >= 0x20000000 && p < 0x2FF00000) ? (uint8_t *)(p | 0x80000000) : NULL;
+#else
     if (p >= 0x18000000 && p < 0x18600000) return (uint8_t *)(uintptr_t)(p - 0x18000000 + 0x1F000000);
     uint32_t base = osConvertVirtToPhys(PP_LINEAR);
     return p >= base && p - base < 0x10000000 ? (uint8_t *)PP_LINEAR + (p - base) : NULL;
+#endif
 }
 
 // Copies what the screen is showing now, straight from where the display hardware reads it,
@@ -166,14 +176,21 @@ static bool snap(int which)
 {
     uint32_t base = which == 1 ? 0x400500 : 0x400400, r[2], fmt, sel, stride; Shot *s = &s_shot;
     static const uint8_t bytes[8] = { 4, 3, 2, 2, 2 };
+#ifdef PP_PLUGIN     // inside someone else's game: Luma shows all physical memory, uncached, from 0x80000000
+    #define REG(at) (*(volatile uint32_t *)(0x90000000 + base + (at)))
+    r[0] = REG(which == 2 ? 0x94 : 0x68); r[1] = REG(which == 2 ? 0x98 : 0x6C); fmt = REG(0x70); sel = REG(0x78); stride = REG(0x90);
+#else
     if (R_FAILED(GSPGPU_ReadHWRegs(base + (which == 2 ? 0x94 : 0x68), r, 8)) || R_FAILED(GSPGPU_ReadHWRegs(base + 0x70, &fmt, 4)) ||
         R_FAILED(GSPGPU_ReadHWRegs(base + 0x78, &sel, 4)) || R_FAILED(GSPGPU_ReadHWRegs(base + 0x90, &stride, 4))) return false;
+#endif
     s->format = fmt & 7; s->width = which == 1 ? 320 : 400; s->height = 240; s->stride = stride;
     uint32_t each = bytes[s->format];
     if (!each || stride < 240 * each || stride > 4096) return false;
     s->size = stride * s->width;
     if (!(s->from = from_physical(r[sel & 1])) || !(s->copy = malloc(s->size))) return false;
+#ifndef PP_PLUGIN
     GSPGPU_InvalidateDataCache(s->from, s->size);
+#endif
     memcpy(s->copy, s->from, s->size);
     return true;
 }
@@ -185,6 +202,7 @@ static void take_shot(void)
     LightLock_Unlock(&s_lock);
 }
 
+#ifndef PP_PLUGIN
 bool pp_aptMainLoop(void)
 {
     if (!aptMainLoop()) return false;
@@ -226,6 +244,7 @@ u32 pp_hidKeysDownRepeat(void) { return hidKeysDownRepeat() | s_down; }
 void pp_hidTouchRead(touchPosition *p) { hidTouchRead(p); if (s_playing && s_now.keys & KEY_TOUCH) { p->px = s_now.touch_x; p->py = s_now.touch_y; } }
 void pp_hidCircleRead(circlePosition *p) { hidCircleRead(p); if (s_playing) {      /* even at rest, so a drifting stick can't change a test */ p->dx = s_now.cx; p->dy = s_now.cy; } }
 void pp_hidCstickRead(circlePosition *p) { irrstCstickRead(p); if (s_playing) { p->dx = s_now.sx; p->dy = s_now.sy; } }
+#endif
 
 // ---------------------------------------------------------------- answers
 
@@ -276,6 +295,7 @@ static bool param(Req *r, const char *name, char *out, size_t cap)      // value
     return false;
 }
 
+#ifndef PP_PLUGIN
 static int by_size(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
 extern float C3D_GetDrawingTime(void) __attribute__((weak));           // only there if the game uses citro3d
 extern float C3D_GetProcessingTime(void) __attribute__((weak));
@@ -305,6 +325,8 @@ static void do_perf(Req *r)
          (unsigned long)m.uordblks, (unsigned long)envGetHeapSize(), (unsigned long)linearSpaceFree(), (unsigned long)vramSpaceFree(), s_step < s_nsteps ? "true" : "false", values);
 }
 
+#endif
+
 static void do_log(Req *r)
 {
     static char out[LOG_SIZE + 32]; char since[16] = "0"; param(r, "since", since, sizeof since);
@@ -322,7 +344,9 @@ static void do_screen(Req *r)
     char w[8] = ""; param(r, "which", w, sizeof w);
     s_which = !strcmp(w, "bottom") ? 1 : !strcmp(w, "right") ? 2 : 0;
     s_shoot = 1;                                                            // the game's next frame takes it
+#ifndef PP_PLUGIN
     for (int i = 0; i < 75 && s_shoot == 1 && !s_quit; i++) svcSleepThread(20000000LL);
+#endif
     if (s_shoot == 1) take_shot();                                          // the game is stuck, which is when a picture helps most
     if (s_shoot != 2) { s_shoot = 0; json(r, 500, "{\"error\":\"The screen could not be read.\"}"); return; }
     Shot s = s_shot; uint8_t h[16] = "PPSC";
@@ -333,6 +357,7 @@ static void do_screen(Req *r)
 }
 
 // Button presses to play back, one frame at a time: frames.keys.cx.cy.tx.ty~frames...  (keys in hex; .sx.sy may follow for the C-Stick)
+#ifndef PP_PLUGIN
 static void do_play(Req *r)
 {
     static char s[1500]; static Step in[STEPS]; int n = 0; unsigned long total = 0;
@@ -350,6 +375,8 @@ static void do_play(Req *r)
     LightLock_Unlock(&s_lock);
     json(r, 200, "{\"ok\":true,\"frames\":%lu}", total);
 }
+
+#endif
 
 static bool allowed(Req *r)
 {
@@ -404,12 +431,17 @@ static void serve(Req *r)
     bool get = !strcmp(r->method, "GET"), post = !strcmp(r->method, "POST"); const char *p = r->path;
     if (!strcmp(p, "/hello")) json(r, 200, "{\"app\":\"PocketPostGame\",\"version\":\"1\",\"session\":\"%s\",\"name\":\"%s\",\"title\":\"%016llx\"}", s_session, s_name, (unsigned long long)s_title);
     else if (!allowed(r)) json(r, 401, "{\"error\":\"This PC is not paired with the 3DS.\"}");
-    else if (get && !strcmp(p, "/perf")) do_perf(r);
     else if (get && !strcmp(p, "/log")) do_log(r);
     else if (get && !strcmp(p, "/screen")) do_screen(r);
+#ifdef PP_PLUGIN
+    else json(r, 404, "{\"error\":\"The plugin inside this game can only show its screens.\"}");
+    (void)post;
+#else
+    else if (get && !strcmp(p, "/perf")) do_perf(r);
     else if (post && !strcmp(p, "/play")) do_play(r);
     else if (post && !strcmp(p, "/close")) { json(r, 200, "{\"ok\":true}"); s_back = true; s_close = true; }
     else json(r, 404, "{\"error\":\"%s is open on the 3DS, not Pocket Post. close_game goes back.\"}", s_name);
+#endif
 }
 
 static void hang_up(int fd)     // the PC hangs up first; closing before that can lose the end of our answer
@@ -505,11 +537,15 @@ bool pp_start(const char *name)
     if (s_on) return true;
     snprintf(s_name, sizeof s_name, "%s", name);
     for (char *c = s_name; *c; c++) if ((unsigned char)*c < 32 || *c == '"' || *c == '\\') *c = ' ';
+#ifdef PP_PLUGIN
+    if (R_FAILED(svcGetProcessInfo((s64 *)&s_title, CUR_PROCESS_HANDLE, 0x10001))) s_title = 0;     // Luma's addition
+#else
     if (R_FAILED(APT_GetProgramID(&s_title))) s_title = 0;
     // Pocket Post leaves a note when it starts a game, and expects to be opened again after it.
     unsigned long long id = 0; FILE *f = fopen(HOME "/launched.txt", "r");
     if (f) { if (fscanf(f, "%16llx", &id) != 1) id = 0; fclose(f); remove(HOME "/launched.txt"); }
     s_back = id && id == s_title;
+#endif
     load_pairs();
     if (!s_npairs) return false;
     // The session only has to be new each time, not secret.
@@ -519,9 +555,10 @@ bool pp_start(const char *name)
     s_soc = memalign(0x1000, 0x40000);
     s_own_soc = s_soc && R_SUCCEEDED(socInit(s_soc, 0x40000));         // fails if the game already uses the network, which is fine
     if (!s_own_soc) { free(s_soc); s_soc = NULL; }
+    pp_soc_failed = !s_own_soc;
     make_dir(LOGS); char old[96];
-    snprintf(s_logfile, sizeof s_logfile, LOGS "/%016llx.txt", (unsigned long long)s_title);
-    snprintf(old, sizeof old, LOGS "/%016llx-before.txt", (unsigned long long)s_title);
+    snprintf(s_logfile, sizeof s_logfile, LOGS "/%016llx" PP_LOG_END ".txt", (unsigned long long)s_title);
+    snprintf(old, sizeof old, LOGS "/%016llx" PP_LOG_END "-before.txt", (unsigned long long)s_title);
     remove(old); rename(s_logfile, old);
     s_logged = s_saved = s_count = s_frames = 0; s_last = 0; s_quit = s_close = false; s_nsteps = s_step = 0; s_shoot = 0; s_on = true;
     s32 prio = 0x30; svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
@@ -537,6 +574,21 @@ void pp_stop(void)
         s_quit = true; threadJoin(s_thread, U64_MAX); threadFree(s_thread); s_on = false;
         if (s_own_soc) { socExit(); free(s_soc); s_soc = NULL; s_own_soc = false; }
     }
+#ifndef PP_PLUGIN
     if (s_back && !aptShouldClose()) aptSetChainloader(POST_ID, MEDIATYPE_SD);     // not when closed from the HOME Menu
+#endif
 }
+
+#ifdef PP_PLUGIN
+// Without a network: leave a picture on the SD card instead. Same layout as /screen.
+bool pp_save_shot(int which, const char *path)
+{
+    LightLock_Lock(&s_lock); bool ok = snap(which); Shot s = s_shot; LightLock_Unlock(&s_lock);
+    if (!ok) return false;
+    uint8_t h[16] = "PPSC"; h[4] = s.width; h[5] = s.width >> 8; h[6] = s.height; h[8] = s.format; h[12] = s.stride; h[13] = s.stride >> 8;
+    FILE *f = fopen(path, "wb"); ok = f && fwrite(h, 1, 16, f) == 16 && fwrite(s.copy, 1, s.size, f) == s.size;
+    if (f) fclose(f);
+    free(s.copy); return ok;
+}
+#endif
 #endif
