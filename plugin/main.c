@@ -21,7 +21,7 @@ static void note(const char *what, Result r)
     if (f) { fprintf(f, "%s %08lX\n", what, (unsigned long)r); fclose(f); }
 }
 
-static volatile bool s_leave, s_gone; static int s_exits, s_others; static u32 s_looked;
+static volatile bool s_leave, s_gone; static int s_exits, s_others; static u32 s_seen[4][3];
 static bool pause_for(int ms) { for (; ms > 0 && !s_leave; ms -= 50) svcSleepThread(50000000LL); return !s_leave; }
 
 // The game's own exit comes here, on one of its threads, so only plain system calls. Once a process really starts exiting its
@@ -33,14 +33,21 @@ static void __attribute__((noreturn)) before_exit(void)
     svcExitProcess(); __builtin_unreachable();
 }
 
-static void find_exits(void)            // "svc 3; bx lr" in the game's code becomes a jump to before_exit
+// "svc 3; bx lr" in the game's code becomes a jump to before_exit. A lone "svc 3" only has room for a short jump, so it goes to
+// the first of those. Neither ever returns, so nothing after them matters.
+static void find_exits(void)
 {
-    MemInfo m; PageInfo p;
+    MemInfo m; PageInfo p; u32 *first = NULL, *c, *end;
     if (R_FAILED(svcQueryMemory(&m, &p, 0x00100000)) || m.base_addr > 0x00100000) return;
-    s_looked = m.size;
-    for (u32 *c = (u32 *)0x00100000, *end = (u32 *)(m.base_addr + m.size) - 1; c < end; c++)
-        if (c[0] == 0xEF000003 && c[1] == 0xE12FFF1E) { c[0] = 0xE51FF004; c[1] = (u32)before_exit; s_exits++; }
-        else if ((c[0] & 0x0FFFFFFF) == 0x0F000003) s_others++;      // an exit of a shape this doesn't know
+    end = (u32 *)(m.base_addr + m.size) - 1;
+    for (c = (u32 *)0x00100000; c < end; c++)
+        if (c[0] == 0xEF000003 && c[1] == 0xE12FFF1E) { c[0] = 0xE51FF004; c[1] = (u32)before_exit; if (!first) first = c; s_exits++; }
+    for (c = (u32 *)0x00100000; c < end; c++)
+        if ((c[0] & 0x0FFFFFFF) == 0x0F000003 && c[0] < 0xF0000000) {
+            if (s_others < 4) { s_seen[s_others][0] = (u32)c; s_seen[s_others][1] = c[0]; s_seen[s_others][2] = c[1]; }
+            s_others++;
+            if (first && c[0] == 0xEF000003) c[0] = 0xEA000000 | ((u32)(first - c - 2) & 0x00FFFFFF);
+        }
     __asm__ volatile("svc 0x92\n svc 0x94" ::: "r0", "r1", "r2", "r3", "r12", "lr", "memory", "cc");     // Luma's: flush data, forget old instructions
 }
 
@@ -51,7 +58,8 @@ static void run(void *x)
     if (pause_for(3000)) {                              // let the game get going first
         if (R_SUCCEEDED(r = srvInit()) && R_SUCCEEDED(r = fsInit())) sd = R_SUCCEEDED(r = archiveMountSdmc());
         if (sd) {
-            note("--- exits found", s_exits); note("other exits", s_others); note("code looked at", s_looked);
+            note("--- exits found", s_exits); note("other exits", s_others);
+            for (int i = 0; i < s_others && i < 4; i++) { note("  at", s_seen[i][0]); note("  is", s_seen[i][1]); note("  then", s_seen[i][2]); }
             on = s_exits && pp_start("A game with the Pocket Post plugin");
             note(on ? pp_soc_failed ? "running, network not opened" : "running" : "not running", r);
             if (on) pp_log("The game itself isn't changed. Only its screens can be seen.");
