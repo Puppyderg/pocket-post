@@ -61,7 +61,7 @@ typedef struct {
     uint64_t message_at;
 
     Answer update; uint64_t update_at;      // the check for a newer version
-    char newest[16]; bool newer;
+    char newest[16], update_steps[200]; bool newer;     // steps: how far it got, for finding faults
 
     bool want_new_code, want_forget;
     uint64_t opened;            // when the start animation began, 0 = over or skipped

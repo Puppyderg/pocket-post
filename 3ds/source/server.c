@@ -1183,7 +1183,7 @@ static void do_status(Req *r)
     Buf b = {0};
     put(&b, "{\"version\":\"" APP_VERSION "\",\"battery\":%d,\"charging\":%s,\"free\":%llu,\"total\":%llu", pct, plug ? "true" : "false",
         (unsigned long long)pl_free_space(), (unsigned long long)pl_total_space());
-    put(&b, ",\"update_check\":\"%s\",\"newest\":\"%s\",\"newer\":%s", answers[g.update], g.newest, g.newer ? "true" : "false");
+    put(&b, ",\"update_check\":\"%s\",\"update_steps\":\"%s\",\"newest\":\"%s\",\"newer\":%s", answers[g.update], g.update_steps, g.newest, g.newer ? "true" : "false");
     if (s_ticket[0] && g.job != JOB_NONE) {
         put(&b, ",\"transfer\":{\"ticket\":\"%s\",\"name\":", s_ticket); put_str(&b, g.job_name);
         put(&b, ",\"got\":%llu,\"total\":%llu,\"state\":\"%s\"}", (unsigned long long)s_got, (unsigned long long)g.job_total, g.pause ? "paused" : g.held == HELD_LOST ? "waiting" : "running");
