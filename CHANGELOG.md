@@ -4,8 +4,8 @@ Newest first. Every version so far is a beta, tested on one New 3DS.
 
 ## Not released yet
 
-- **Closing Pocket Post should no longer restart the 3DS.** It asked for the New 3DS's largest memory mode, which it never needed. Leaving that mode is the likely cause of a "please wait" and a restart. *Not tried on a 3DS yet.*
-- **Starting an app just after installing it waits ten seconds first.** Without the wait, the HOME Menu could stop with "the SD card was removed". This covers updates too. *Not tried on a 3DS yet.*
+- **Closing Pocket Post no longer restarts the 3DS.** It asked for the New 3DS's largest memory mode, which it never needed, and leaving that mode means a "please wait" and a restart. Closed twice from the HOME Menu on a New 3DS without one.
+- **Starting an app just after installing it waits ten seconds first.** Without the wait, the HOME Menu could stop with "the SD card was removed". This covers updates too. An update from 0.9.1 has worked once on a New 3DS with the wait, and failed once without it.
 - **The updater has its own grey icon,** so it can't be taken for Pocket Post.
 - **Closing never waits long for the network.** A slow update check used to be able to hold it up.
 
