@@ -410,13 +410,15 @@ int main(void)
         C3D_FrameEnd(0);
     }
     g.quit = true;
-    if (upd) { threadJoin(upd, U64_MAX); threadFree(upd); }
-    if (net) { threadJoin(net, U64_MAX); threadFree(net); }
+    // Looking up an address can't be called off. Closing mustn't wait for it, so whoever is still busy ends with the app.
+    bool done = (!upd || threadJoin(upd, 2000000000LL) == 0) & (!net || threadJoin(net, 3000000000LL) == 0);
+    if (done) { if (upd) threadFree(upd); if (net) threadFree(net); }
     aptSetSleepAllowed(true); aptSetHomeAllowed(true);
     if (g.launch) aptSetChainloader(g.launch, MEDIATYPE_SD);
     if (s_mascot) C2D_SpriteSheetFree(s_mascot);
     if (s_scene) C2D_SpriteSheetFree(s_scene);
     C2D_Fini(); C3D_Fini();
+    if (!done) { gfxExit(); return 0; }     // it may still be using the network, so that stays as it is
     socExit();
 end_ps: psExit();
 end_ac: acExit();

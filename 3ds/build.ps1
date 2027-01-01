@@ -40,12 +40,15 @@ foreach ($c in 'main', 'server', 'ui', 'sha256', 'pake', 'updates') {
 foreach ($n in 'mascot', 'scene') { Invoke-Tool $gcc ($arch + @('-c', "$out\sprites\$n.s", '-o', "$out\$n.o")); $objs += "$out\$n.o" }
 Invoke-Tool 'magick' @("$here\..\art\banner.png", '-depth', '8', "rgba:$out\banner.rgba")
 Invoke-Tool 'python' @('-I', "$here\make_banner.py", "$here\donor-banner.bin", "$out\banner.rgba", "$out\banner.bin")
+Invoke-Tool 'magick' @("$here\..\art\logo.png", '-depth', '8', "rgba:$out\logo.rgba")
+Invoke-Tool 'magick' @("$here\..\art\logo-tile.png", '-depth', '8', "rgba:$out\logo-tile.rgba")
+Invoke-Tool 'python' @('-I', "$here\make_logo.py", "$here\donor-logo.lz", "$out\logo.rgba", "$out\logo-tile.rgba", "$out\logo.lz")
 
 # The updater, a tiny app that travels inside this one
 (Get-Content "$here\app.rsf" -Raw).Replace(': PocketPost', ': PocketUpdate').Replace('CTR-P-PKPT', 'CTR-P-PKPU').Replace('0xF3C30', '0xF3C31') | Set-Content "$out\updater.rsf" -Encoding ascii
 Invoke-Tool $gcc ($arch + @('-O2', '-Wall', '-Wextra', '-D__3DS__', "-I$Dkp\libctru\include", '-specs=3dsx.specs', "$here\updater\main.c", "-L$Dkp\libctru\lib", '-lctru', '-lm', '-o', "$out\updater.elf"))
 Invoke-Tool "$Dkp\tools\bin\smdhtool.exe" @('--create', 'Pocket Post Updater', 'Removes itself when it is done', 'WillowToy', "$here\..\art\icon.png", "$out\updater.smdh")
-Invoke-Tool $Makerom @('-f', 'cia', '-o', "$out\updater.cia", '-elf', "$out\updater.elf", '-rsf', "$out\updater.rsf", '-icon', "$out\updater.smdh", '-banner', "$out\banner.bin", '-target', 't', '-exefslogo')
+Invoke-Tool $Makerom @('-f', 'cia', '-o', "$out\updater.cia", '-elf', "$out\updater.elf", '-rsf', "$out\updater.rsf", '-icon', "$out\updater.smdh", '-banner', "$out\banner.bin", '-target', 't', '-logo', "$out\logo.lz", '-exefslogo')
 Push-Location $out
 try { & $env:ComSpec /c "`"$Dkp\tools\bin\bin2s.exe`" updater.cia > updater.s"; if ($LASTEXITCODE) { throw 'bin2s failed' } } finally { Pop-Location }
 & "$here\..\plugin\build.ps1" -Dkp $Dkp       # the screen plugin, which travels inside this one too
@@ -58,12 +61,12 @@ Invoke-Tool $gcc ($arch + @('-c', "$out\updater.s", '-o', "$out\updater.o")); $o
 Invoke-Tool $gcc ($arch + @('-specs=3dsx.specs', '-Wl,--gc-sections') + $objs + @("-L$Dkp\libctru\lib", '-lcitro2d', '-lcitro3d', '-lctru', '-lm', '-o', "$out\PocketPost.elf"))
 Invoke-Tool "$Dkp\tools\bin\smdhtool.exe" @('--create', 'Pocket Post', 'Files and installs, delivered by red panda', 'WillowToy', "$here\..\art\icon.png", "$out\PocketPost.smdh")
 Invoke-Tool "$Dkp\tools\bin\3dsxtool.exe" @("$out\PocketPost.elf", "$out\PocketPost.3dsx", "--smdh=$out\PocketPost.smdh")
-Invoke-Tool $Makerom @('-f', 'cia', '-o', "$out\PocketPost.cia", '-elf', "$out\PocketPost.elf", '-rsf', "$here\app.rsf", '-icon', "$out\PocketPost.smdh", '-banner', "$out\banner.bin", '-target', 't', '-exefslogo')
+Invoke-Tool $Makerom @('-f', 'cia', '-o', "$out\PocketPost.cia", '-elf', "$out\PocketPost.elf", '-rsf', "$here\app.rsf", '-icon', "$out\PocketPost.smdh", '-banner', "$out\banner.bin", '-target', 't', '-logo', "$out\logo.lz", '-exefslogo')
 
 # Parcel Test, the helper library's example
 (Get-Content "$here\app.rsf" -Raw).Replace(': PocketPost', ': ParcelTest').Replace('CTR-P-PKPT', 'CTR-P-PKPX').Replace('0xF3C30', '0xF3C32') | Set-Content "$out\example.rsf" -Encoding ascii
 $lib = "$here\..\library"
 Invoke-Tool $gcc ($arch + @('-g', '-O2', '-Wall', '-Wextra', '-DPOCKETPOST', '-D__3DS__', "-I$Dkp\libctru\include", '-specs=3dsx.specs', "$lib\example\main.c", "$lib\pocketpost.c", "-L$Dkp\libctru\lib", '-lcitro2d', '-lcitro3d', '-lctru', '-lm', '-o', "$out\ParcelTest.elf"))
 Invoke-Tool "$Dkp\tools\bin\smdhtool.exe" @('--create', 'Parcel Test', 'Tries the Pocket Post helper library', 'WillowToy', "$here\..\art\icon.png", "$out\ParcelTest.smdh")
-Invoke-Tool $Makerom @('-f', 'cia', '-o', "$out\ParcelTest.cia", '-elf', "$out\ParcelTest.elf", '-rsf', "$out\example.rsf", '-icon', "$out\ParcelTest.smdh", '-banner', "$out\banner.bin", '-target', 't', '-exefslogo')
+Invoke-Tool $Makerom @('-f', 'cia', '-o', "$out\ParcelTest.cia", '-elf', "$out\ParcelTest.elf", '-rsf', "$out\example.rsf", '-icon', "$out\ParcelTest.smdh", '-banner', "$out\banner.bin", '-target', 't', '-logo', "$out\logo.lz", '-exefslogo')
 Get-Item "$out\ParcelTest.cia", "$out\updater.cia", "$out\PocketPost.cia", "$out\PocketPost.3dsx" | Select-Object Name, Length

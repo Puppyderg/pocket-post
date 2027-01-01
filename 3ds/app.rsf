@@ -43,7 +43,7 @@ AccessControlInfo:
   CanShareDeviceMemory    : true
   RunnableOnSleep         : false
   SpecialMemoryArrange    : true
-  SystemModeExt           : 178MB
+  SystemModeExt           : 124MB
   CpuSpeed                : 804MHz
   EnableL2Cache           : true
   CanAccessCore2          : true
