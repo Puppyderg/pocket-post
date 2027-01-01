@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define APP_VERSION "0.6.0"
+#define APP_VERSION "0.6.1"
 #ifndef APP_PORT
 #define APP_PORT 4950
 #endif
@@ -83,6 +83,8 @@ const char *pl_root(void);                  // prefix for SD paths, e.g. "sdmc:"
 bool pl_net_ready(char ip[16]);
 uint64_t pl_free_space(void);
 uint64_t pl_total_space(void);
+bool pl_memory(int part, uint64_t *free_, uint64_t *total);      // the 3DS's own memory: 0 its main part, 1 its DS part. Only looks
+bool pl_memory_titles(int *n, uint64_t *size, int *ds_n, uint64_t *ds_size);
 void pl_battery(int *percent, bool *charging);   // percent -1 if unknown
 
 typedef struct {

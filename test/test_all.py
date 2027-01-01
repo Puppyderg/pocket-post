@@ -520,6 +520,9 @@ class T(unittest.TestCase):
         self.assertEqual(pp.call("GET", "/file", {"path": "/cias/part.bin", "length": 99999999}, sink=io.BytesIO())["bytes"], 10240)
         (SD / "cias/part.bin").unlink()
 
+    def test_memory_in_report(self):
+        t = pp.storage_report(); self.assertIn("main part: 400.0 MB free of 900.0 MB", t); self.assertIn("9 of them DS ones", t)
+
     def test_storage_report_on_older_consoles(self):
         (SD / "cias/old.cia").write_bytes(cia(GAME + 25 * 256, 50_000))
         real, pp.brief_reads = pp.brief_reads, lambda st: False

@@ -1190,6 +1190,18 @@ static void do_status(Req *r)
     reply_buf(r, &b);
 }
 
+static void do_memory(Req *r)
+{
+    Buf b = {0}; uint64_t f, t, size, ds_size; int n, ds_n;
+    put(&b, "{\"parts\":[");
+    for (int i = 0, k = 0; i < 2; i++)
+        if (pl_memory(i, &f, &t)) put(&b, "%s{\"name\":\"%s\",\"free\":%llu,\"total\":%llu}", k++ ? "," : "", i ? "DS part" : "main part", (unsigned long long)f, (unsigned long long)t);
+    put(&b, "]");
+    if (pl_memory_titles(&n, &size, &ds_n, &ds_size)) put(&b, ",\"titles\":%d,\"size\":%llu,\"ds_titles\":%d,\"ds_size\":%llu", n, (unsigned long long)size, ds_n, (unsigned long long)ds_size);
+    put(&b, "}");
+    reply_buf(r, &b);
+}
+
 static void do_message(Req *r)
 {
     char m[161] = "";
@@ -1259,7 +1271,7 @@ static void answer(Req *r)
         { "POST", "/install", do_install }, { "POST", "/launch", do_launch }, { "POST", "/delete", do_delete },
         { "POST", "/uninstall", do_uninstall }, { "POST", "/backup", do_backup }, { "POST", "/restore", do_restore },
         { "GET", "/status", do_status }, { "POST", "/message", do_message },
-        { "GET", "/card", do_card }, { "POST", "/update", do_update }, { "POST", "/speed", do_speed },
+        { "GET", "/memory", do_memory }, { "GET", "/card", do_card }, { "POST", "/update", do_update }, { "POST", "/speed", do_speed },
         { "GET", "/plugins", do_plugins }, { "POST", "/plugin", do_plugin },
         { "POST", "/resume", do_resume }, { "POST", "/transfer", do_transfer }, { "POST", "/queue", do_queue } };
     bool inside = r != s_main;          // another request is still being worked on, and it is using the card and the buffers

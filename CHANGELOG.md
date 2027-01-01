@@ -2,6 +2,10 @@
 
 Newest first. Every version so far is a beta, tested on one New 3DS.
 
+## 0.6.1 (not released yet)
+
+- The storage report also shows how full the 3DS's own memory is. It only looks, and never changes anything there.
+
 ## 0.6.0 (not released yet)
 
 **Pause, carry on, and see who's next.**

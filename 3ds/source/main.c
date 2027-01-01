@@ -240,6 +240,32 @@ uint64_t pl_total_space(void)
     return R_FAILED(FSUSER_GetSdmcArchiveResource(&r)) ? 0 : (u64)r.totalClusters * r.clusterSize;
 }
 
+bool pl_memory(int part, uint64_t *free_, uint64_t *total)
+{
+    FS_ArchiveResource r;
+    if (R_FAILED(FSUSER_GetArchiveResource(&r, part ? SYSTEM_MEDIATYPE_TWL_NAND : SYSTEM_MEDIATYPE_CTR_NAND))) return false;
+    *free_ = (u64)r.freeClusters * r.clusterSize; *total = (u64)r.totalClusters * r.clusterSize;
+    return true;
+}
+
+// What is installed in the 3DS's own memory: everything, and the DS titles among them (their ids have 8 in this place).
+bool pl_memory_titles(int *n, uint64_t *size, int *ds_n, uint64_t *ds_size)
+{
+    u32 count = 0, got = 0; *n = *ds_n = 0; *size = *ds_size = 0;
+    if (R_FAILED(AM_GetTitleCount(MEDIATYPE_NAND, &count)) || !count) return false;
+    u64 *ids = malloc(count * sizeof *ids);
+    bool ok = ids && R_SUCCEEDED(AM_GetTitleList(&got, MEDIATYPE_NAND, count, ids));
+    for (u32 i = 0; ok && i < got; i++) {
+        AM_TitleEntry t;
+        if (R_FAILED(AM_GetTitleInfo(MEDIATYPE_NAND, 1, &ids[i], &t))) continue;
+        ++*n; *size += t.size;
+        if (ids[i] >> 32 & 0x8000) { ++*ds_n; *ds_size += t.size; }
+    }
+    free(ids);
+    return ok;
+}
+
+
 void pl_battery(int *percent, bool *charging)
 {
     u8 v = 0;

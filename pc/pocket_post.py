@@ -28,7 +28,7 @@ import zlib
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 PORT = int(os.environ.get("POCKETPOST_PORT", 4950))
 CONFIG = Path(os.environ.get("POCKETPOST_CONFIG", Path.home() / ".pocketpost.json"))
 DOWNLOADS = Path(os.environ.get("POCKETPOST_DOWNLOADS", Path(__file__).resolve().parent.parent / "from 3DS"))
@@ -1283,6 +1283,15 @@ def storage_report():
         tops[top] = tops.get(top, 0) + max(size, 0)
     total = sum(max(t["size"], 0) for t in found)
     out = [f"{human(st['free'])} free of {human(st['total'])}. Installed titles: {human(total)} in {len(found)}. Other files: {human(sum(max(s, 0) for _, s in files))} in {len(files)}."]
+    try:
+        m = call("GET", "/memory")
+        out += [f"The 3DS's own memory, {p['name']}: {human(p['free'])} free of {human(p['total'])}." for p in m["parts"]]
+        if m.get("titles"):
+            out += [f"Installed in it: {human(m['size'])} in {m['titles']} titles, {m['ds_titles']} of them DS ones ({human(m['ds_size'])}). Most are the system's own. Only looked at, never changed."]
+    except Problem as e:
+        if isinstance(e, (Dropped, NoAnswer)):
+            raise
+        out += ["The 3DS's own memory can be measured once Pocket Post on the 3DS is 0.6.1 or newer."]
     out += ["", "Biggest titles:"] + [f"  {human(t['size'])}  {t['name'] or '(no name)'} [{t['kind']}, {t['id']}]" for t in sorted(found, key=lambda t: -t["size"])[:12]]
     out += ["", "Biggest folders, not counting installed titles:"] + [f"  {human(v)}  {k}" for k, v in sorted(tops.items(), key=lambda x: -x[1])[:10]]
     if spare:

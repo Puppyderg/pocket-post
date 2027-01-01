@@ -29,6 +29,8 @@ const uint8_t *pl_plugin(size_t *n) { static const uint8_t d[5000] = "the screen
 static bool flag(const char *n) { char p[460]; struct stat s; snprintf(p, sizeof p, "%s/%s", s_dir, n); return !stat(p, &s); }
 uint64_t pl_free_space(void) { return flag("full") ? 1000 : 8000000000ULL; }
 uint64_t pl_total_space(void) { return 32000000000ULL; }
+bool pl_memory(int part, uint64_t *f, uint64_t *t) { *f = part ? 90000000 : 400000000; *t = part ? 140000000 : 900000000; return true; }
+bool pl_memory_titles(int *n, uint64_t *s, int *dn, uint64_t *ds) { *n = 120; *s = 450000000; *dn = 9; *ds = 30000000; return true; }
 void pl_battery(int *p, bool *c) { *p = 84; *c = true; }
 
 static uint64_t s_ids[64]; static int s_n;
