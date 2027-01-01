@@ -248,6 +248,33 @@ class T(unittest.TestCase):
             self.no("protected", pp.upload_file, self.file("x"), p, True)
             if p != "/": self.no("protected", pp.move_file, p, "/gone")
         self.no("full SD card path", pp.delete_file, "/cias/../boot.firm")
+
+    def test_switches(self):            # the two powerful switches: only a press on the 3DS turns one on
+        x = self.file("sw.bin", b"new"); (SD / "luma").mkdir(exist_ok=True); (SD / "gm9").mkdir(exist_ok=True); f = SD / "boot.firm"; was = f.read_bytes() if f.exists() else None; f.write_bytes(b"old")
+        self.assertIn("Start-up files: off", pp.show_switches()); self.assertIn("Set the clock: off", pp.show_switches()); self.assertNotIn("UNLOCKED", pp.status())
+        self.no("Start-up files switch", pp.upload_file, x, "/luma/sw-test.ini", True); self.no("never changes", pp.upload_file, x, "/Nintendo 3DS/a", True); self.no("switched off", pp.set_clock)
+        self.no("switched off", pp.call, "POST", "/clock", {"ms": pp.pc_clock()}); self.no("no switch", pp.call, "POST", "/allow", {"what": "titles", "on": 1}); self.no("boot and clock", pp.set_switch, "titles", True)
+        mark("say-no"); self.no("wasn't allowed", pp.set_switch, "boot", True); mark("say-no", False); self.assertIn("Start-up files: off", pp.show_switches())
+        self.assertIn("unlocked", pp.set_switch("boot", True)); self.assertIn("UNLOCKED on the 3DS right now: start-up files.", pp.status()); self.assertIn("Start-up files: ON", pp.show_switches())
+        pp.upload_file(x, "/luma/sw-test.ini", True); pp.make_folder("/gm9/scripts"); pp.upload_file(x, "/gm9/scripts/a.gm9"); pp.upload_file(x, "/boot.firm", True); pp.move_file("/gm9/scripts/a.gm9", "/gm9/scripts/b.gm9")
+        self.assertEqual((SD / "boot.firm").read_bytes(), b"new"); self.assertEqual((SD / "luma/sw-test.ini").read_bytes(), b"new")
+        self.no("only ever replaces", pp.delete_file, "/boot.firm"); self.no("only ever replaces", pp.delete_file, "/BOOT.FIRM"); self.no("only ever replaces", pp.move_file, "/boot.firm", "/old.firm"); self.no("only ever replaces", pp.delete_file, "/luma", True)
+        for p in ("/Nintendo 3DS", "/Nintendo 3DS/a", "/", "/3ds", "/3ds/PocketPost/pairs.txt"):     # these stay shut whatever the switch says
+            self.no("never changes", pp.delete_file, p, True); self.no("never changes", pp.upload_file, x, p, True)
+        self.no("switched off", pp.set_clock)           # one switch doesn't open the other
+        pp.delete_file("/luma/sw-test.ini"); pp.delete_file("/gm9/scripts", True)
+        self.assertIn("locked again", pp.set_switch("boot", False)); self.no("Start-up files switch", pp.upload_file, x, "/luma/sw-test.ini", True); self.no("protected", pp.delete_file, "/gm9", True)
+        self.assertIn("unlocked", pp.set_switch("clock", True)); self.no("Start-up files switch", pp.upload_file, x, "/luma/sw-test.ini", True)
+        self.no("2020 and 2099", pp.call, "POST", "/clock", {"ms": 5}); self.no("2020 and 2099", pp.call, "POST", "/clock", {"ms": 3155760000000}); self.no("2020 and 2099", pp.call, "POST", "/clock", {"ms": "soon"})
+        mark("clock-stuck"); self.no("C8804478", pp.set_clock); mark("clock-stuck", False)
+        before = pp.call("GET", "/clock")["now"]; self.assertIn("went from", pp.set_clock()); self.assertLess(abs(pp.call("GET", "/clock")["now"] - pp.pc_clock()), 5000); self.assertIn("matches this PC", pp.show_switches())
+        pp.call("POST", "/clock", {"ms": before}); pp.set_switch("clock", False); self.no("switched off", pp.set_clock)
+        mark("switch-boot")             # flipped on the 3DS's own Switches screen
+        for _ in range(100):
+            if pp.call("GET", "/status")["switches"]["boot"]: break
+            time.sleep(.05)
+        self.assertTrue(pp.call("GET", "/status")["switches"]["boot"]); pp.set_switch("boot", False); self.assertEqual(pp.call("GET", "/status")["switches"], {"boot": False, "clock": False})
+        f.write_bytes(was) if was is not None else f.unlink()
         self.no("never sent", pp.download_file, "/3ds/PocketPost/pairs.txt")
         self.assertEqual((SD / "boot.firm").read_bytes(), b"firm"); self.assertTrue((SD / "luma/config.ini").exists())
 

@@ -2,8 +2,11 @@
 
 Newest first. Every version so far is a beta, tested on one New 3DS.
 
-## Not released yet
+## Not released yet (this will be 0.10.0)
 
+- **Two powerful switches, both off until you turn them on.** *Start-up files* lets a paired PC add, replace and delete files in `/luma` and `/gm9`, and replace `boot.firm`. *Set the clock* lets it set the 3DS's date and time. Press SELECT on the 3DS to see them, or tick one in Pocket Post Office's Tools tab, which asks on the 3DS and waits for you to press A. A PC can never turn one on by itself, both switch off when Pocket Post closes, and a red strip on the 3DS shows while one is on. `Nintendo 3DS` and Pocket Post's own pairing files stay locked whatever the switches say, `boot.firm` and the `/luma` folder can be replaced but never deleted or moved, and system titles are not offered at all. Tested on a pretend 3DS only, not yet on a real one.
+- **Claude can ask for them too,** with `show_switches`, `set_switch` and `set_clock`. Asking only puts the question on the 3DS's screen.
+- **Pocket Post Office as one program file.** `PocketPostOffice.exe` needs no installing: the first time it runs it unpacks itself into your own app folder, then opens the window. It can be moved or deleted freely, and it leaves an updated copy alone. `PocketPost-Setup.exe` is still there for shortcuts and the `pocketpost` command. Both now carry their name, version and publisher in Windows' Properties window. Neither is code-signed, so Windows may still warn the first time.
 - **Changing the 3DS's date no longer crashes Pocket Post.** Its animations kept time with the 3DS clock, so a big jump broke the drawing. Found on a New 3DS when the clock was moved back 25 years; the fix is built but not yet tried there.
 
 ## 0.9.1

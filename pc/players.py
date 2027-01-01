@@ -48,6 +48,9 @@ def good_name(n):
     return bool(n) and n[-1] not in ". " and not re.search(r'[\x00-\x1f\\:*?"<>|/]', n)
 
 
+BOOT_OPEN = False       # the Start-up files switch, as the 3DS last reported it
+
+
 def locked(p):
     """The same rule as path_protected on the 3DS, which has the last word. This only saves offering a button that can't work."""
     p = p.lower().rstrip("/")
@@ -56,7 +59,7 @@ def locked(p):
         return True
     if any(p.startswith(x + "/") for x in (PATCHES, "/luma/dumps", "/luma/screenshots", "/luma/plugins")):
         return False
-    return any(within(p, k) or within(k, p) for k in ("/nintendo 3ds", "/luma", "/gm9", "/boot.firm", "/boot.3dsx", "/3ds/pocketpost"))
+    return any(within(p, k) or within(k, p) for k in ("/nintendo 3ds", "/3ds/pocketpost")) or (not BOOT_OPEN and any(within(p, k) for k in ("/luma", "/gm9", "/boot.firm", "/boot.3dsx")))
 
 
 def names(path):

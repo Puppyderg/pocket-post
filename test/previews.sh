@@ -13,5 +13,5 @@ one() {
     magick -size 400x240 xc:black -font C:/Windows/Fonts/segoeui.ttf -draw "@$1.top" "$1-t.png" && magick -size 320x240 xc:black -font C:/Windows/Fonts/segoeui.ttf -draw "@$1.bot" "$1-b.png" &&
     magick "$1-t.png" "$1-b.png" -background '#444' -gravity center -append "$1.png"
 }
-for s in first:3000 idle:900 asleep:2500 pair:400 install:1200 done:2000 oops:1000 mail:700 nowifi:3300 games:900 games-off:900 more:900 queue:1200 paused:1200 lost:1200 update:2500 newest:2500; do one "${s%:*}" "${s#*:}" & done; wait
+for s in first:3000 idle:900 asleep:2500 pair:400 install:1200 done:2000 oops:1000 mail:700 nowifi:3300 games:900 games-off:900 more:900 queue:1200 paused:1200 lost:1200 update:2500 newest:2500 switches:900 unlocked:900 ask-boot:400; do one "${s%:*}" "${s#*:}" & done; wait
 magick montage first.png idle.png asleep.png pair.png install.png done.png oops.png mail.png nowifi.png games.png games-off.png more.png queue.png paused.png lost.png update.png newest.png -tile 6x3 -geometry +6+6 -background '#444' all.png

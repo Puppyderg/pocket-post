@@ -162,6 +162,16 @@ class Players(office.Office):
         self.bad("encrypted", "/api/file", {"do": "copy", "path": "/Nintendo 3DS", "folder": True}); self.bad("isn't a place", "/api/files", {"path": "/a/../b"}); self.bad("can't use", "/api/file", {"do": "folder", "path": "/", "name": "a/b"}); self.bad("protected", "/api/put?path=/&name=boot.firm", b"x")
         self.assertEqual(list((BOX / "office").glob("*.part")), [])
 
+    def test_switches_in_the_window(self):
+        self.bad("sure", "/api/switch", {"what": "boot", "on": True}); self.bad("switched off", "/api/clock"); self.assertTrue(self.good("/api/files", {"path": "/luma"})["locked"])
+        self.assertIn("unlocked", self.good("/api/switch", {"what": "boot", "on": True, "sure": True})["said"])
+        s = self.ask("/api/state")[1]["console"]; self.assertEqual(s["switches"], {"boot": True, "clock": False}); self.assertIn("clock", s)
+        self.assertFalse(self.good("/api/files", {"path": "/luma"})["locked"]); self.assertTrue(self.good("/api/files", {"path": "/Nintendo 3DS"})["locked"])
+        self.good("/api/put?path=/luma&name=sw.txt", b"hi"); self.assertEqual((SD / "luma/sw.txt").read_bytes(), b"hi"); self.good("/api/file", {"do": "delete", "path": "/luma/sw.txt"})
+        self.good("/api/switch", {"what": "boot", "on": False}); self.assertTrue(self.good("/api/files", {"path": "/luma"})["locked"]); self.bad("protected", "/api/put?path=/luma&name=sw.txt", b"hi")
+        self.good("/api/switch", {"what": "clock", "on": True, "sure": True}); self.assertIn("went from", self.good("/api/clock")["said"]); self.good("/api/switch", {"what": "clock", "on": False})
+        self.assertEqual(self.ask("/api/state")[1]["console"]["switches"], {"boot": False, "clock": False})
+
     def test_locks_agree(self):         # the window's idea of what is locked, against the 3DS's own
         for p in "/luma", "/luma/titles", "/luma/titles/x", "/luma/payloads/a", "/LUMA/Titles/x", "/luma/plugins/a/b", "/gm9/x", "/boot.firm", "/Boot.3dsx", "/3ds", "/3ds/PocketPost/x", "/3ds/PocketPost-mods/x", "/3ds/other", "/cias", "/Nintendo 3DS/a", "/lumas", "/a/long~1", "/a~b":
             try: pp.delete_file(p + ("" if (SD / p[1:]).exists() else "")); said = "gone"

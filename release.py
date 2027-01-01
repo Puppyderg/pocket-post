@@ -61,6 +61,9 @@ def main(out):
     exe = out / "PocketPost-Setup.exe"      # for new people. Updates only ever use the signed zip, so this isn't on the label
     setup.build(exe, pc)
     print(f"{exe.stat().st_size:>9}  {exe.name}\nIts SHA-256, for the release page: {hashlib.sha256(exe.read_bytes()).hexdigest()}")
+    exe = out / "PocketPostOffice.exe"      # the same thing as one program that needs no installing
+    setup.build(exe, pc, portable=True)
+    print(f"{exe.stat().st_size:>9}  {exe.name}\nIts SHA-256, for the release page: {hashlib.sha256(exe.read_bytes()).hexdigest()}")
     print(f"Signed {version}. The release's tag has to be v{version}.")
 
 

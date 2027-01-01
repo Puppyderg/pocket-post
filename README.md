@@ -37,7 +37,7 @@ The last picture is a recording of the demo in `web-demo/index.html`. Download t
 
 **1. On the 3DS.** Get `PocketPost.cia` from [the newest release](https://github.com/Puppyderg/pocket-post/releases), copy it to the SD card and install it with FBI. Then open Pocket Post. You only need FBI this once.
 
-**2. On the PC.** Get `PocketPost-Setup.exe` from the same page and run it.
+**2. On the PC.** Get `PocketPost-Setup.exe` from the same page and run it. From 0.10.0 there is also `PocketPostOffice.exe`, the same program as one file that needs no installing.
 
 ![The setup window](art/release/setup.png)
 
@@ -176,6 +176,7 @@ To make the setup program and try it as a PC without Python would:
 
 ```
 python setup/build.py PocketPost-Setup.exe
+python setup/build.py --portable PocketPostOffice.exe
 python test/test_setup.py test/build/host.exe PocketPost-Setup.exe
 ```
 

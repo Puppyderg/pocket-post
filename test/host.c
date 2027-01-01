@@ -20,6 +20,10 @@ void pl_lock(void) { EnterCriticalSection(&s_cs); }
 void pl_unlock(void) { LeaveCriticalSection(&s_cs); }
 uint64_t pl_ms(void) { return s_clock ? s_clock : GetTickCount64() + 100000; }
 static long s_days;
+static bool flag(const char *n);
+static int64_t s_clock_off;      // how far the pretend 3DS's date is from this PC's
+int64_t pl_clock(void) { return (int64_t)time(NULL) * 1000 - 946684800000LL + s_clock_off; }
+int32_t pl_clock_set(int64_t ms) { if (flag("clock-stuck")) return 0xC8804478; s_clock_off += ms - pl_clock(); return 0; }
 time_t pl_time(time_t *t) { time_t n = time(NULL) + s_days * 86400; if (t) *t = n; return n; }
 void pl_sleep(int ms) { Sleep(ms); }
 bool pl_random(void *o, size_t n) { return SystemFunction036(o, n); }
@@ -113,6 +117,9 @@ static void scene(const char *n)
     if (!strcmp(n, "first")) g.pairs = 0;
     else { strcpy(g.log[0], "Installed my-game.cia"); strcpy(g.log[1], "Received save-notes.txt"); strcpy(g.log[2], "Backed up a save"); strcpy(g.log[3], "Paired with MY-PC"); g.last_contact = t - 5000; }
     if (!strcmp(n, "asleep")) g.last_contact = t - 90000;
+    if (!strcmp(n, "switches")) { g.switches_open = true; g.allow[SW_BOOT] = true; }
+    if (!strcmp(n, "unlocked")) g.allow[SW_BOOT] = g.allow[SW_CLOCK] = true;
+    if (!strcmp(n, "ask-boot")) { g.ask = ASK_WAITING; g.ask_what = 1 + SW_BOOT; }
     if (!strcmp(n, "pair")) { g.ask = ASK_WAITING; strcpy(g.ask_name, "MY-PC"); }
     if (!strcmp(n, "queue") || !strcmp(n, "paused") || !strcmp(n, "lost")) {
         g.job = JOB_INSTALL; strcpy(g.job_name, "my-game.cia"); g.job_total = 48200000; g.job_done = 27500000; g.job_start = t - 21000; g.can_pause = true;
@@ -150,6 +157,12 @@ static int unit(void)
     for (size_t i = 0; i < sizeof good / sizeof *good; i++) ck(path_ok(good[i]), good[i]);
     for (size_t i = 0; i < sizeof kept / sizeof *kept; i++) ck(path_protected(kept[i]) || !path_ok(kept[i]), kept[i]);
     for (size_t i = 0; i < sizeof free_ / sizeof *free_; i++) ck(!path_protected(free_[i]), free_[i]);
+    g.allow[SW_BOOT] = true;                                       // the start-up switch opens only what it names
+    static const char *const opened[] = { "/luma/config.ini", "/luma/payloads/a.firm", "/gm9/scripts/a", "/boot.firm", "/BOOT.3DSX", "/luma" }, *const shut[] = { "/", "/3ds", "/Nintendo 3DS", "/nintendo 3ds/a", "/3ds/PocketPost", "/3ds/pocketpost/pairs.txt", "/NINTEN~1" };
+    for (size_t i = 0; i < sizeof opened / sizeof *opened; i++) ck(!path_protected(opened[i]), opened[i]);
+    for (size_t i = 0; i < sizeof shut / sizeof *shut; i++) ck(path_protected(shut[i]) || !path_ok(shut[i]), shut[i]);
+    ck(never_removed("/boot.firm") && never_removed("/Boot.Firm") && never_removed("/luma") && !never_removed("/luma/a") && !never_removed("/boot.3dsx"), "never removed");
+    g.allow[SW_BOOT] = false; ck(path_protected("/luma/config.ini") && path_protected("/gm9/a"), "shut again");
     ck(title_allowed(0x0004000000030800ULL) && title_allowed(0x0004000E00030800ULL) && title_allowed(0x0004008C00030800ULL), "games allowed");
     static const uint32_t sys[] = { 0x00040010, 0x0004001B, 0x00040030, 0x0004009B, 0x000400DB, 0x00040130, 0x00040138, 0x00048005, 0x00048004, 0x0004800F, 0 };
     for (size_t i = 0; i < sizeof sys / sizeof *sys; i++) ck(!title_allowed((uint64_t)sys[i] << 32 | 5), "system title refused");
@@ -186,6 +199,7 @@ static unsigned __stdcall presses(void *x)      // plays the person: answers pai
         if (flag("press-x") && g.can_pause && (g.pause || g.job_done > 0)) { snprintf(p, sizeof p, "%s/press-x", s_dir); remove(p); g.pause = !g.pause; }
         if (flag("press-a") && ui_offer(pl_ms())) { snprintf(p, sizeof p, "%s/press-a", s_dir); remove(p); g.want_update = true; }
         if (flag("press-skip") && ui_offer(pl_ms())) { snprintf(p, sizeof p, "%s/press-skip", s_dir); remove(p); g.want_skip = true; }
+        for (int i = 0; i < SW_COUNT; i++) { snprintf(p, sizeof p, "%s/%s", s_dir, i ? "switch-clock" : "switch-boot"); if (!remove(p)) { pl_lock(); g.allow[i] = !g.allow[i]; pl_unlock(); } }   // a press on the Switches screen
         if (flag("press-b") && g.job != JOB_NONE && g.job_done > 0) g.cancel = true;
         static uint64_t seen; if (g.queue_at != seen) { seen = g.queue_at; snprintf(p, sizeof p, "%s/queue.txt", s_dir); FILE *f = fopen(p, "w"); for (int i = 0; f && i < g.nqueue; i++) fprintf(f, "%s\n", g.queue[i]); if (f) fclose(f); }
         if (g.launch) { snprintf(p, sizeof p, "%s/launched.txt", s_dir); FILE *f = fopen(p, "w"); if (f) { fprintf(f, "%016llx", (unsigned long long)g.launch); fclose(f); } if (flag("swap")) { Sleep(150); g.quit = true; return 0; } g.launch = 0; }

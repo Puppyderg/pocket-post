@@ -21,6 +21,18 @@ void pl_lock(void) { LightLock_Lock(&s_lock); }
 void pl_unlock(void) { LightLock_Unlock(&s_lock); }
 uint64_t pl_ms(void) { return svcGetSystemTick() * 1000 / SYSCLOCK_ARM11; }    // time since the 3DS started: it never jumps when the clock is changed
 time_t pl_time(time_t *t) { return time(t); }
+int64_t pl_clock(void) { return (int64_t)osGetTime() - 3155673600000LL; }
+int32_t pl_clock_set(int64_t ms)        // the same three steps Luma's own time setting takes
+{
+    Result r = ptmSysmInit(); if (R_FAILED(r)) return r;
+    if (R_SUCCEEDED(r = ptmSetsInit())) {
+        if (R_SUCCEEDED(r = PTMSYSM_SetUserTime(ms))) r = PTMSETS_SetSystemTime(ms);
+        ptmSetsExit();
+    }
+    ptmSysmExit();
+    if (R_SUCCEEDED(r) && R_SUCCEEDED(r = cfguInit())) { r = CFG_UpdateConfigSavegame(); cfguExit(); }    // or it is forgotten if the 3DS loses power
+    return R_FAILED(r) ? r : 0;
+}
 void pl_sleep(int ms) { svcSleepThread(ms * 1000000LL); }
 void *pl_task(void (*run)(void *), void *arg) { return threadCreate(run, arg, 16 * 1024, 0x2F, -2, false); }
 void pl_task_wait(void *t) { threadJoin(t, U64_MAX); threadFree(t); }
@@ -358,6 +370,14 @@ static void keys(void)
         if (k & KEY_B) g.cancel = true;
         bool seal = (k & KEY_TOUCH) && t.px >= 256 && t.px < 308 && t.py >= 60 && t.py < 112;
         if (((k & KEY_X) || seal) && g.can_pause) g.pause = !g.pause;
+    } else if (ui_switches()) {
+        int p = g.switch_pick; bool flip = k & KEY_A;
+        if (k & (KEY_B | KEY_SELECT)) { g.switches_open = false; return; }
+        if (k & KEY_UP) p = (p + SW_COUNT - 1) % SW_COUNT;
+        if (k & KEY_DOWN) p = (p + 1) % SW_COUNT;
+        if ((k & KEY_TOUCH) && t.py >= 38 && t.py < 38 + SW_COUNT * 68) { p = (t.py - 38) / 68; flip = true; }
+        g.switch_pick = p;
+        if (flip) { pl_lock(); g.allow[p] = !g.allow[p]; pl_unlock(); }
     } else if (ui_games()) {
         game_keys(k, t);
     } else {
@@ -368,6 +388,7 @@ static void keys(void)
             if ((k & KEY_B) || (low && t.px >= 166 && t.px < 300)) { g.want_skip = true; return; }
         }
         if (k & KEY_START) g.quit = true;
+        if (k & KEY_SELECT) { g.switches_open = true; return; }
         if (k & KEY_X) g.want_new_code = true;
         if ((k & KEY_Y) && (held & KEY_L)) g.want_forget = true;
         else if ((k & KEY_Y) && !g.message[0]) { g.games_ready = false; g.want_games = true; g.games_open = true; }

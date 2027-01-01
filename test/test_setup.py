@@ -39,6 +39,19 @@ class Setup(office.Office):
     def bat(self, *a):
         return subprocess.run(f'cmd.exe /s /c ""{TO / "pocketpost.bat"}" {" ".join(a)}"', env=BARE, cwd=BOX, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
 
+    def test_one_file_program(self):        # PocketPostOffice.exe: no installing, it unpacks itself once
+        exe, at = SETUP.with_name("PocketPostOffice.exe"), BOX / "One file (2)"
+        if not exe.exists(): self.skipTest("no PocketPostOffice.exe next to the setup program")
+        go = lambda *a, to=at: subprocess.run([str(exe), *a], env={**BARE, "POCKETPOST_PORTABLE": str(to)}, cwd=BOX, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
+        r = go("queue"); self.assertEqual(r.returncode, 0, r.stderr); self.assertIn("Nobody is using", r.stdout); names = (at / "portable.txt").read_text(encoding="utf-8").splitlines()
+        self.assertTrue((at / "python/pythonw.exe").is_file() and "pc/office.py" in names and "Uninstall.exe" not in names); self.assertEqual(go("nonsense").returncode, 2)
+        code = at / "pc/pocket_post.py"; now = code.read_text(encoding="utf-8"); v = pp.VERSION
+        code.write_text(now.replace(f'VERSION = "{v}"', 'VERSION = "0.0.1"'), encoding="utf-8"); (at / "pc/left.py").write_text("x"); (at / "portable.txt").write_text("\n".join(names + ["pc/left.py"]))
+        self.assertEqual(go("queue").returncode, 0); self.assertEqual(code.read_text(encoding="utf-8"), now); self.assertFalse((at / "pc/left.py").exists())        # an older copy is replaced
+        code.write_text(now.replace(f'VERSION = "{v}"', 'VERSION = "99.0.0"'), encoding="utf-8"); self.assertEqual(go("queue").returncode, 0); self.assertIn("99.0.0", code.read_text(encoding="utf-8"))   # one that updated itself is kept
+        (at / "portable.txt").replace(at / "portable.part"); (at / "portable.part").write_text("\n".join(names + ["pc/left.py"])); (at / "pc/left.py").write_text("x"); self.assertEqual(go("queue").returncode, 0); self.assertEqual(code.read_text(encoding="utf-8"), now); self.assertEqual({f for f in files(at) if "__pycache__" not in f} - set(names), {"portable.txt"})       # a half-finished unpacking is done again
+        other = BOX / "Someone else's"; other.mkdir(); (other / "notes.txt").write_text("mine"); self.assertEqual(go("queue", to=other).returncode, 3); self.assertEqual(files(other), {"notes.txt"})
+
     def test_shortcuts_and_path(self):
         import winreg as w
         to, links, top, env = BOX / "With links", BOX / "links", r"Software\PocketPostSetupTest", r"Software\PocketPostSetupTest\Environment"

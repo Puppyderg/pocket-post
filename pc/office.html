@@ -16,7 +16,7 @@ button:hover{background:#fdeecb}button.main{background:var(--teal);border-color:
 main{flex:1;overflow-y:auto;padding:18px 20px;display:grid;gap:18px;align-content:start}
 .drop{border:2px dashed var(--teal);border-radius:14px;padding:16px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}.drop>div{flex:1 1 220px}.over .drop{background:#dff0e8;border-style:solid}
 label{display:flex;gap:8px;align-items:center;cursor:pointer}input[type=checkbox]{width:20px;height:20px;accent-color:var(--teal)}
-.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid var(--line)}.row:last-child{border:0}.row>div:first-child{flex:1 1 260px}.row b{overflow-wrap:anywhere}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid var(--line)}.row:last-child{border:0}#swBox.open{outline:3px solid var(--red);outline-offset:6px;border-radius:6px}.row>div:first-child{flex:1 1 260px}.row b{overflow-wrap:anywhere}
 .prog{height:12px;border-radius:9px;background:var(--line);overflow:hidden;margin:6px 0}.prog i{display:block;height:100%;background:var(--gold)}.held .prog i{background:#b9a98b}
 section h2+div:empty{display:none}#said{background:#fbdcd6;border-radius:10px;padding:10px 14px;display:flex;gap:10px;align-items:center}#said span{flex:1;overflow-wrap:anywhere}
 #pair{background:#fff;border-radius:14px;padding:16px}#pair form{display:flex;gap:10px;margin-top:10px;flex-wrap:wrap}#pair input{width:150px;font-size:20px;letter-spacing:3px;border:2px solid var(--line);border-radius:10px;padding:6px 10px}
@@ -91,6 +91,10 @@ details{border-top:1px solid var(--line);padding-top:12px}summary{cursor:pointer
 <section><div class="bar"><div><h2>Azahar</h2><small id="azSay"></small></div><button id="azFind">Choose azahar.exe</button><button class="main" id="azTry">Try a .cia</button></div></section>
 <section><div class="bar"><div><h2>Programs that send to FBI</h2><small>Point them at <b>127.0.0.1</b> instead of your 3DS. Their .cia files join the line here. Only programs on this PC can connect.</small></div><label><input type="checkbox" id="fbi"> On</label></div><small id="fbiSay" role="status"></small></section>
 <section><div class="bar"><div><h2>Claude</h2><small id="clSay">Lets Claude use your 3DS too. Paste the first into a terminal, or the second into claude_desktop_config.json, then restart Claude.</small></div><button id="clCode">Copy for Claude Code</button><button id="clDesk">Copy for Claude Desktop</button></div></section>
+<section id="swBox"><div class="bar"><div><h2>Powerful switches</h2><small>Off until you turn them on, and off again whenever Pocket Post closes on the 3DS. Turning one on here asks on the 3DS, and you press A there. You can also flip them on the 3DS itself with SELECT.</small></div></div>
+<div class="row"><div><b>Start-up files</b><small>Lets this PC and Claude add, replace and delete files in /luma and /gm9, and replace boot.firm. A mistake here can stop a 3DS starting. Nintendo 3DS and Pocket Post's own files stay locked.</small></div><label><input type="checkbox" data-sw="boot"> <span>Off</span></label></div>
+<div class="row"><div><b>Set the clock</b><small id="swClock">Lets this PC and Claude set the 3DS's date and time.</small></div><button id="swSet" disabled>Set it to this PC's time</button><label><input type="checkbox" data-sw="clock"> <span>Off</span></label></div>
+<small id="swSay" role="status"></small></section>
 <section><div class="bar"><div><h2>Updates</h2><small id="verSay"></small></div><button id="verCheck">Check now</button></div><small>It asks GitHub once a day while this window is open, and always asks you before changing anything. Every update has to be signed by WillowToy.</small></section></div>
 </main>
 <script>
@@ -156,7 +160,16 @@ $('form').onchange=()=>{const copy=$('form').kind.value=='copy';document.querySe
 document.querySelectorAll('[data-choose]').forEach(b=>b.onclick=async()=>{const d=await get('/api/choose',{what:b.dataset.choose},b);if(d&&d.path)$(b.dataset.for).value=d.path});
 $('form').onsubmit=async e=>{e.preventDefault();const v=i=>$(i).value,d=await get('/api/project',{do:'add',kind:$('form').kind.value,folder:v('fFolder'),command:v('fCommand'),cia:v('fCia'),azahar:$('fAzahar').checked,elf:v('fElf'),to:v('fTo'),name:v('fName')});if(d){$('form').reset();$('form').onchange();$('form').hidden=true;look()}};
 // ---- tools and updates
-function drawTools(){const t=S.tools,n=S.news,N=n.newest;
+const SURE={boot:'Unlock the start-up files?\n\nUntil Pocket Post closes on the 3DS, this PC and Claude can add, replace and delete files in /luma and /gm9, and replace boot.firm. A mistake there can stop a 3DS starting.\n\nYou then press A on the 3DS to agree.',clock:'Let this PC and Claude set the 3DS\'s date and time until Pocket Post closes?\n\nYou then press A on the 3DS to agree.'};
+let swBusy=false;
+document.querySelectorAll('[data-sw]').forEach(b=>b.onchange=async()=>{const w=b.dataset.sw,on=b.checked;if(on&&!confirm(SURE[w])){b.checked=false;return}swBusy=true;b.disabled=true;$('swSay').textContent=on?'Press A on your 3DS within a minute.':'';const d=await get('/api/switch',{what:w,on,sure:on});swBusy=false;b.disabled=false;$('swSay').textContent=d?d.said:'';await look()});
+$('swSet').onclick=async e=>{const d=await get('/api/clock',{},e.target);if(d)$('swSay').textContent=d.said;look()};
+const when=ms=>new Date(946684800000+ms).toISOString().slice(0,16).replace('T',' ');
+function drawSwitches(){const c=S.console,sw=c.state=='here'&&c.switches||null;$('swBox').classList.toggle('open',!!sw&&(sw.boot||sw.clock));
+ document.querySelectorAll('[data-sw]').forEach(b=>{if(swBusy)return;b.disabled=!sw;b.checked=!!sw&&sw[b.dataset.sw];b.nextElementSibling.textContent=b.checked?'On':'Off'});$('swSet').disabled=!sw||!sw.clock;
+ if(!sw&&!swBusy)$('swSay').textContent=c.state=='here'?'These need Pocket Post 0.10.0 on your 3DS.':'Open Pocket Post on your 3DS to see these.';else if(sw&&/^(These|Open)/.test($('swSay').textContent))$('swSay').textContent='';
+ $('swClock').textContent='Lets this PC and Claude set the 3DS\'s date and time.'+(sw?` Your 3DS says it is ${when(c.clock)}.`:'')}
+function drawTools(){drawSwitches();const t=S.tools,n=S.news,N=n.newest;
  $('azSay').textContent=t.azahar?`Runs a build on this PC, without the 3DS. Found at ${t.azahar}`:'Runs a build on this PC, without the 3DS. I can\'t find Azahar yet. If you have it, show me where.';$('azTry').disabled=!t.azahar;
  if(!$('fbi').disabled)$('fbi').checked=t.senders;$('fbiSay').textContent=t.said;$('fAzahar').disabled=!t.azahar;
  const pc=n.pc&&!n.why,con=n.late&&!S.jobs.some(j=>j.update&&(j.state=='waiting'||j.state=='sending')),show=!n.skipped&&!n.then&&(pc||con);$('newer').hidden=!show&&!waiting;

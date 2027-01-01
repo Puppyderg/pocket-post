@@ -334,6 +334,7 @@ class Desk:
         while True:
             if time.time() - self.seen < 90:
                 before, self.console = self.console["state"], self.ask()
+                players.BOOT_OPEN = bool(self.console.get("switches", {}).get("boot"))
                 if self.console["state"] == "here" and before != "here" and not self.console.get("transfer"):
                     self.bench.came_back()
                 try:
@@ -715,6 +716,17 @@ class Web(BaseHTTPRequestHandler):
             return desk.bench.allow(d["id"], d["on"])
         elif path == "/api/update":
             desk.update(d["do"])
+        elif path == "/api/switch":
+            if d["on"] and not d.get("sure"):
+                raise pp.Problem("Say you're sure first.")
+            said = pp.set_switch(d["what"], bool(d["on"]))
+            desk.console = desk.ask()
+            players.BOOT_OPEN = bool(desk.console.get("switches", {}).get("boot"))
+            return {"said": said}
+        elif path == "/api/clock":
+            said = pp.set_clock()
+            desk.console = desk.ask()
+            return {"said": said}
         elif path == "/api/senders":
             desk.tools.listen(d["on"])
         elif path == "/api/azahar":

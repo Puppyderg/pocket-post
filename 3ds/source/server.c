@@ -365,7 +365,8 @@ static void do_pair(Req *r)
     for (char *c = raw; *c && n < 24; c++) if (isalnum((unsigned char)*c) || *c == '-' || *c == '_') name[n++] = *c;
     if (!n) strcpy(name, "PC");
     if (s_npairs == MAX_PAIRS) { fail(r, 409, "The 3DS already knows %d PCs. Press L + Y on it to forget them.", MAX_PAIRS); return; }
-    pl_lock(); strcpy(g.ask_name, name); g.ask = ASK_WAITING; pl_unlock();
+    pl_lock(); bool busy = g.ask != ASK_NONE; if (!busy) { strcpy(g.ask_name, name); g.ask_what = 0; g.ask = ASK_WAITING; } pl_unlock();
+    if (busy) { fail(r, 409, "The 3DS is already asking something. Answer that first."); return; }
     for (int i = 0; i < 600 && g.ask == ASK_WAITING && !g.quit; i++) pl_sleep(100);
     pl_lock(); bool yes = g.ask == ASK_YES; g.ask = ASK_NONE; pl_unlock();
     new_code();
@@ -431,13 +432,24 @@ static bool below(const char *p, const char *top) { return within(p, top) && p[s
 bool path_protected(const char *p)
 {
     static const char *const open[] = { "/luma/titles", "/luma/dumps", "/luma/screenshots", "/luma/plugins" };
-    static const char *const keep[] = { "/Nintendo 3DS", "/luma", "/gm9", "/boot.firm", "/boot.3dsx", APP_DIR };
+    static const char *const keep[] = { "/Nintendo 3DS", APP_DIR }, *const boot[] = { "/luma", "/gm9", "/boot.firm", "/boot.3dsx" };
     if (!p[1]) return true;
     for (const char *t = strchr(p, '~'); t; t = strchr(t + 1, '~')) if (isdigit((unsigned char)t[1])) return true;  // FAT short names
     for (size_t i = 0; i < sizeof open / sizeof *open; i++) if (below(p, open[i])) return false;     // patches, crash dumps, screenshots
     for (size_t i = 0; i < sizeof keep / sizeof *keep; i++) if (within(p, keep[i]) || within(keep[i], p)) return true;
+    if (!g.allow[SW_BOOT]) for (size_t i = 0; i < sizeof boot / sizeof *boot; i++) if (within(p, boot[i])) return true;
     return false;
 }
+
+static void refuse(Req *r, const char *p)
+{
+    bool was = g.allow[SW_BOOT]; g.allow[SW_BOOT] = true; bool opens = !path_protected(p); g.allow[SW_BOOT] = was;    // would the switch make the difference?
+    if (opens) fail(r, 403, "%s is protected. The Start-up files switch on the 3DS (SELECT) unlocks it until Pocket Post closes.", p);
+    else fail(r, 403, "%s is protected: Pocket Post never changes it.", p);
+}
+
+// Even with the start-up switch on, these are never deleted or moved: the 3DS starts from them. The file can still be replaced.
+bool never_removed(const char *p) { return !strcasecmp(p, "/boot.firm") || !strcasecmp(p, "/luma"); }
 
 static bool take_path(Req *r, const char *name, char *rel, char *full)
 {
@@ -450,7 +462,7 @@ static bool exists(const char *full) { struct stat st; return stat(full, &st) ==
 
 static bool writable(Req *r, const char *rel, const char *full)
 {
-    if (path_protected(rel)) { fail(r, 403, "%s is protected: Pocket Post never changes it.", rel); return false; }
+    if (path_protected(rel)) { refuse(r, rel); return false; }
     if (exists(full)) { fail(r, 409, "%s already exists, so nothing was changed.", rel); return false; }
     return true;
 }
@@ -697,7 +709,8 @@ static void do_rename(Req *r)
 {
     char a[PATH_MAX_], fa[PATH_MAX_], b[PATH_MAX_], fb[PATH_MAX_];
     if (!take_path(r, "from", a, fa) || !take_path(r, "to", b, fb)) return;
-    if (path_protected(a)) { fail(r, 403, "%s is protected: Pocket Post never changes it.", a); return; }
+    if (path_protected(a)) { refuse(r, a); return; }
+    if (never_removed(a)) { fail(r, 403, "The 3DS starts from %s, so Pocket Post only ever replaces it.", a); return; }
     if (!exists(fa)) { fail(r, 404, "There is no %s.", a); return; }
     if (!writable(r, b, fb)) return;
     if (within(b, a)) { fail(r, 400, "A folder can't go inside itself."); return; }
@@ -1015,7 +1028,8 @@ static void do_delete(Req *r)
     char rel[PATH_MAX_], full[PATH_MAX_], flag[4] = ""; struct stat st; Tally t = {0};
     if (!take_path(r, "path", rel, full)) return;
     param(r, "contents", flag, sizeof flag);
-    if (path_protected(rel)) { fail(r, 403, "%s is protected: Pocket Post never changes it.", rel); return; }
+    if (path_protected(rel)) { refuse(r, rel); return; }
+    if (never_removed(rel)) { fail(r, 403, "The 3DS starts from %s, so Pocket Post only ever replaces it.", rel); return; }
     if (stat(full, &st)) { fail(r, 404, "There is no %s.", rel); return; }
     if (S_ISDIR(st.st_mode)) {
         walk(full, NULL, 0, 0, &t);
@@ -1288,8 +1302,44 @@ static void do_status(Req *r)
         put(&b, ",\"transfer\":{\"ticket\":\"%s\",\"name\":", s_ticket); put_str(&b, g.job_name);
         put(&b, ",\"got\":%llu,\"total\":%llu,\"state\":\"%s\"}", (unsigned long long)s_got, (unsigned long long)g.job_total, g.pause && g.held != HELD_NO ? "paused" : g.held == HELD_LOST ? "waiting" : "running");
     }
+    put(&b, ",\"switches\":{\"boot\":%s,\"clock\":%s},\"clock\":%lld", g.allow[SW_BOOT] ? "true" : "false", g.allow[SW_CLOCK] ? "true" : "false", (long long)pl_clock());
     put(&b, "}");
     reply_buf(r, &b);
+}
+
+// A PC can turn a switch off, but only a press on the 3DS turns one on.
+static void do_allow(Req *r)
+{
+    static const char *const names[] = { "boot", "clock" }, *const said[] = { "Start-up files", "Setting the clock" };
+    char what[12] = "", on[4] = ""; int w = -1;
+    param(r, "what", what, sizeof what); param(r, "on", on, sizeof on);
+    for (int i = 0; i < SW_COUNT; i++) if (!strcmp(what, names[i])) w = i;
+    if (w < 0) { fail(r, 400, "There is no switch called that."); return; }
+    if (strcmp(on, "1")) {
+        pl_lock(); bool was = g.allow[w]; g.allow[w] = false; pl_unlock();
+        if (was) note("%s: locked again", said[w]);
+    } else if (!g.allow[w]) {
+        pl_lock(); bool busy = g.ask != ASK_NONE; if (!busy) { g.ask_what = 1 + w; g.ask = ASK_WAITING; } pl_unlock();
+        if (busy) { fail(r, 409, "The 3DS is already asking something. Answer that first."); return; }
+        for (int i = 0; i < 600 && g.ask == ASK_WAITING && !g.quit; i++) pl_sleep(100);
+        pl_lock(); bool yes = g.ask == ASK_YES; g.ask = ASK_NONE; g.ask_what = 0; if (yes) g.allow[w] = true; pl_unlock();
+        if (!yes) { fail(r, 403, "That wasn't allowed on the 3DS."); return; }
+        note("%s: unlocked", said[w]);
+    }
+    reply(r, 200, "{\"ok\":true}", 11);
+}
+
+static void do_clock(Req *r)
+{
+    char ms[24] = ""; param(r, "ms", ms, sizeof ms); long long want = strtoll(ms, NULL, 10), before = pl_clock();
+    if (!strcmp(r->method, "POST")) {
+        if (!g.allow[SW_CLOCK]) { fail(r, 403, "Setting the clock is switched off on the 3DS."); return; }
+        if (want < 631152000000LL || want >= 3155760000000LL) { fail(r, 400, "That date isn't between 2020 and 2099."); return; }
+        int32_t e = pl_clock_set(want);
+        if (e) { fail(r, 500, "The 3DS wouldn't take the new date and time (%08lX).", (unsigned long)e); return; }
+        note("The date and time were set");
+    }
+    Buf b = {0}; put(&b, "{\"before\":%lld,\"now\":%lld}", before, (long long)pl_clock()); reply_buf(r, &b);
 }
 
 static void do_memory(Req *r)
@@ -1375,7 +1425,8 @@ static void answer(Req *r)
         { "GET", "/status", do_status }, { "POST", "/message", do_message },
         { "GET", "/memory", do_memory }, { "GET", "/card", do_card }, { "POST", "/update", do_update }, { "POST", "/speed", do_speed },
         { "GET", "/plugins", do_plugins }, { "POST", "/plugin", do_plugin },
-        { "POST", "/resume", do_resume }, { "POST", "/transfer", do_transfer }, { "POST", "/queue", do_queue } };
+        { "POST", "/resume", do_resume }, { "POST", "/transfer", do_transfer }, { "POST", "/queue", do_queue },
+        { "POST", "/allow", do_allow }, { "GET", "/clock", do_clock }, { "POST", "/clock", do_clock } };
     bool inside = r != s_main;          // another request is still being worked on, and it is using the card and the buffers
     if (!strcmp(r->path, "/hello")) { Buf b = {0}; hello(&b); reply_buf(r, &b); return; }
     if (!strcmp(r->path, "/pair") && !strcmp(r->method, "POST")) { do_pair(r); return; }
@@ -1384,7 +1435,7 @@ static void answer(Req *r)
     for (size_t i = 0; i < sizeof routes / sizeof *routes; i++)
         if (!strcmp(r->method, routes[i].method) && !strcmp(r->path, routes[i].path)) {
             void (*run)(Req *) = routes[i].run;
-            if (inside && run != do_status && run != do_resume && run != do_transfer && run != do_queue) { fail(r, 503, "The 3DS is in the middle of receiving %s. Wait for it, or stop it.", g.job_name); return; }
+            if (inside && run != do_status && run != do_resume && run != do_transfer && run != do_queue) { if (g.ask == ASK_WAITING) fail(r, 503, "The 3DS is waiting for a button press."); else fail(r, 503, "The 3DS is in the middle of receiving %s. Wait for it, or stop it.", g.job_name); return; }
             run(r);
             pl_lock(); g.last_contact = pl_ms(); pl_unlock();
             return;

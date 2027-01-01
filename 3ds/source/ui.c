@@ -200,10 +200,31 @@ static void note_text(const char *s, float x, float y, float w)     // wraps by 
 
 bool ui_offer(uint64_t now)
 {
-    return g.newer && !g.skipped && !g.want_skip && !g.want_update && g.ask == ASK_NONE && g.job == JOB_NONE && !g.message[0] && !g.games_open && !ui_opening(now) && !(g.nqueue > 1 && since(now, g.queue_at, 20 * 60000));
+    return g.newer && !g.skipped && !g.want_skip && !g.want_update && g.ask == ASK_NONE && g.job == JOB_NONE && !g.message[0] && !g.games_open && !g.switches_open && !ui_opening(now) && !(g.nqueue > 1 && since(now, g.queue_at, 20 * 60000));
 }
 
-bool ui_games(void) { return g.games_open && g.ask != ASK_WAITING && g.job == JOB_NONE && !g.message[0]; }
+bool ui_switches(void) { return g.switches_open && g.ask != ASK_WAITING && g.job == JOB_NONE && !g.message[0]; }
+
+static void switches(void)
+{
+    static const char *const name[] = { "Start-up files", "Set the clock" };
+    static const char *const what[][2] = { { "A paired PC may add, replace and delete files", "in /luma and /gm9, and replace boot.firm." }, { "A paired PC may set this 3DS's date and time.", "" } };
+    gfx_rect(0, 0, 320, 240, NIGHT); gfx_rect(0, 0, 320, 28, TEAL); gfx_rect(0, 28, 320, 2, TEAL_D);
+    gfx_text("Powerful switches", 10, 4, .6f, WHITE, AL_LEFT, 220);
+    for (int i = 0; i < SW_COUNT; i++) {
+        float y = 38 + i * 68; bool on = g.allow[i];
+        card(8, y, 304, 62); if (i == g.switch_pick) box(12, y + 4, 296, 20, GOLD);
+        gfx_text(name[i], 20, y + 6, .52f, INK, AL_LEFT, 200);
+        box(258, y + 6, 40, 16, on ? RED : 0xA796AEFF); box(on ? 282 : 260, y + 8, 14, 12, WHITE);
+        gfx_text(on ? "On" : "Off", 252, y + 7, .44f, on ? RED : i == g.switch_pick ? INK : SOFT, AL_RIGHT, 0);
+        gfx_text(what[i][0], 20, y + 28, .42f, SOFT, AL_LEFT, 284); gfx_text(what[i][1], 20, y + 43, .42f, SOFT, AL_LEFT, 284);
+    }
+    gfx_text("A mistake in the start-up files can stop a 3DS starting.", 160, 177, .42f, 0xFFD0C8FF, AL_CENTER, 304);
+    gfx_text("Both switch off when Pocket Post closes.", 160, 194, .42f, 0xD8CBEFFF, AL_CENTER, 304);
+    gfx_text("A  Switch", 10, 215, .46f, 0xD8CBEFFF, AL_LEFT, 0); gfx_text("B  Back", 310, 215, .46f, 0xD8CBEFFF, AL_RIGHT, 0);
+}
+
+bool ui_games(void) { return !g.switches_open && g.games_open && g.ask != ASK_WAITING && g.job == JOB_NONE && !g.message[0]; }
 
 static void games(void)
 {
@@ -229,6 +250,7 @@ static void games(void)
 
 static void bottom(uint64_t now)
 {
+    if (ui_switches()) { switches(); return; }
     if (ui_games()) { games(); return; }
     char a[96], b[32], c[32];
     gfx_rect(0, 0, 320, 240, NIGHT);
@@ -237,12 +259,17 @@ static void bottom(uint64_t now)
     snprintf(a, sizeof a, "%s", g.online ? g.ip : "No Wi-Fi");
     gfx_text(a, 310, 6, .5f, g.online ? 0xD6F3E8FF : 0xFFD0C8FF, AL_RIGHT, 0);
     for (int x = 0; x < 320; x += 32) { gfx_rect(x, 30, 16, 4, RED); gfx_rect(x + 16, 30, 16, 4, PAPER); }     // airmail edge
+    if (g.allow[SW_BOOT] || g.allow[SW_CLOCK]) {        // never let an open switch go unnoticed
+        snprintf(a, sizeof a, "Unlocked: %s%s%s", g.allow[SW_BOOT] ? "start-up files" : "", g.allow[SW_BOOT] && g.allow[SW_CLOCK] ? " and " : "", g.allow[SW_CLOCK] ? "the clock" : "");
+        gfx_rect(0, 30, 320, 12, RED); gfx_text(a, 160, 30, .38f, WHITE, AL_CENTER, 310);
+    }
 
     card(8, 42, 304, 82);
     if (g.ask == ASK_WAITING) {
-        snprintf(a, sizeof a, "Let %s connect?", g.ask_name);
+        if (!g.ask_what) snprintf(a, sizeof a, "Let %s connect?", g.ask_name);
+        else snprintf(a, sizeof a, g.ask_what == 1 + SW_BOOT ? "Let the PC change start-up files?" : "Let the PC set the date and time?");
         gfx_text(a, 160, 52, .62f, INK, AL_CENTER, 284);
-        button(24, 84, 130, "A", "Yes, let in", TEAL); button(166, 84, 130, "B", "No", RED);
+        button(24, 84, 130, "A", g.ask_what ? "Yes, unlock" : "Yes, let in", TEAL); button(166, 84, 130, "B", "No", RED);
     } else if (g.job != JOB_NONE) {
         uint64_t done = g.job_done, total = g.job_total, ms = now > g.job_start ? now - g.job_start : 0;
         float p = total ? (float)((double)done / total) : 0; if (p > 1) p = 1;
@@ -299,7 +326,7 @@ static void bottom(uint64_t now)
     if (g.job != JOB_NONE && g.can_pause) { gfx_text(g.pause ? "X  Carry on" : "X  Pause", 10, 215, .5f, 0xD8CBEFFF, AL_LEFT, 0); gfx_text("B  Stop", 310, 215, .5f, 0xD8CBEFFF, AL_RIGHT, 0); }
     else if (g.job != JOB_NONE) gfx_text("B  Stop", 160, 215, .5f, 0xD8CBEFFF, AL_CENTER, 0);
     else if (g.ask == ASK_NONE && g.message[0]) gfx_text("A  Thanks, little panda!", 160, 215, .5f, 0xD8CBEFFF, AL_CENTER, 0);
-    else if (g.ask == ASK_NONE && g.more) gfx_text("Y  Forget every paired PC", 160, 215, .5f, 0xFFD0C8FF, AL_CENTER, 0);
+    else if (g.ask == ASK_NONE && g.more) { gfx_text("Y  Forget every PC", 10, 215, .46f, 0xFFD0C8FF, AL_LEFT, 0); gfx_text("SELECT  Switches", 310, 215, .46f, 0xD8CBEFFF, AL_RIGHT, 0); }
     else if (g.ask == ASK_NONE) {
         gfx_text("START  Close", 10, 215, .46f, 0xD8CBEFFF, AL_LEFT, 0);
         gfx_text("X  New code", 172, 215, .46f, 0xD8CBEFFF, AL_CENTER, 0);

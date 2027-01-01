@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <time.h>
 
-#define APP_VERSION "0.9.1"
+#define APP_VERSION "0.10.0"
 #ifndef APP_PORT
 #define APP_PORT 4950
 #endif
@@ -27,6 +27,8 @@ typedef enum { JOB_NONE, JOB_INSTALL, JOB_RECEIVE, JOB_SEND, JOB_SAVE, JOB_DELET
 typedef enum { SEEN_OFF, SEEN_ON, SEEN_OTHER } Seen;         // is our screen plugin in this game? OTHER: someone else's plugin is
 typedef enum { ASK_NONE, ASK_WAITING, ASK_YES, ASK_NO } AskState;
 
+typedef enum { SW_BOOT, SW_CLOCK, SW_COUNT } Switch;   // the powerful switches: start-up files, and setting the clock
+
 typedef enum { HELD_NO, HELD_PAUSED, HELD_LOST } Held;       // a transfer that stopped partway and can carry on. LOST: the PC went away
 
 // What came of asking GitHub for the newest version. CLOCK: this 3DS's date doesn't fit GitHub's certificate. STRANGER: it wasn't GitHub.
@@ -43,6 +45,9 @@ typedef struct {
 
     AskState ask;               // a PC with the right code is waiting for A or B
     char ask_name[32];
+    int ask_what;               // 0: a PC wants to pair. Otherwise 1 + the switch a PC is asking for
+    bool allow[SW_COUNT];       // always off when Pocket Post opens, and only a press here turns one on
+    bool switches_open; int switch_pick;
 
     JobKind job;
     char job_name[64];
@@ -90,6 +95,8 @@ time_t pl_time(time_t *out);                 // the date, for checking certifica
 void *pl_task(void (*run)(void *), void *arg);   // a helper thread; NULL if there is none to be had
 void pl_task_wait(void *task);
 bool pl_random(void *out, size_t n);
+int64_t pl_clock(void);                     // the date and time the 3DS shows, in milliseconds since 2000
+int32_t pl_clock_set(int64_t ms);            // 0, or a console error number
 const char *pl_root(void);                  // prefix for SD paths, e.g. "sdmc:"
 bool pl_net_ready(char ip[16]);
 uint64_t pl_free_space(void);
@@ -133,6 +140,7 @@ bool pl_save_close(SaveKind kind, uint64_t id, bool keep_changes);
 void server_run(void);                      // until g.quit
 bool path_ok(const char *p);
 bool path_protected(const char *p);
+bool never_removed(const char *p);
 bool title_allowed(uint64_t id);
 const char *cia_check(const uint8_t *d, size_t n, uint64_t total, uint64_t *id);
 
@@ -161,6 +169,7 @@ void ui_top(uint64_t now, float eye);       // eye: -1..1 for 3D, 0 for flat
 void ui_bottom(uint64_t now);
 bool ui_opening(uint64_t now);              // is the envelope still in the way?
 bool ui_offer(uint64_t now);                // is it asking whether to update?
+bool ui_switches(void);                     // is the Switches screen the one showing?
 bool ui_games(void);                        // is the Games screen the one showing?
 
 // ---- drawing, supplied by the platform ----

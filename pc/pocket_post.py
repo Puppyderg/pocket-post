@@ -28,7 +28,7 @@ import zlib
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-VERSION = "0.9.1"
+VERSION = "0.10.0"
 PORT = int(os.environ.get("POCKETPOST_PORT", 4950))
 CONFIG = Path(os.environ.get("POCKETPOST_CONFIG", Path.home() / ".pocketpost.json"))
 ROOT = Path(__file__).resolve().parent.parent
@@ -975,7 +975,12 @@ def pair_3ds(code, address=None):
 def status():
     r = call("GET", "/status")
     bat = "unknown" if r["battery"] < 0 else f"{r['battery']}%"
-    return f"Battery {bat}{', charging' if r['charging'] else ''}. SD card: {human(r['free'])} free of {human(r['total'])}. Pocket Post {r['version']}." + update_note(r)
+    return f"Battery {bat}{', charging' if r['charging'] else ''}. SD card: {human(r['free'])} free of {human(r['total'])}. Pocket Post {r['version']}." + update_note(r) + unlocked_note(r)
+
+
+def unlocked_note(r):
+    on = [SWITCHES[k].lower() for k, v in r.get("switches", {}).items() if v]
+    return f" UNLOCKED on the 3DS right now: {' and '.join(on)}." if on else ""
 
 
 def update_note(r):
@@ -1922,6 +1927,52 @@ def wifi_speed():
         r = call("POST", "/speed", {"room": room}, body=io.BytesIO(bytes(n)), size=n, timeout=60)
         out.append(f"{'usual setting' if room is None else f'{room // 1024} KB buffer'}: {n / 1000 / max(r['ms'], 1):.2f} MB/s in {r['reads']} pieces")
     return "\n".join(out)
+
+
+SWITCHES = {"boot": "Start-up files", "clock": "Set the clock"}
+SWITCH = S("boot: adding, replacing and deleting files in /luma and /gm9, and replacing /boot.firm. clock: setting the 3DS's date and time")
+
+
+def clock_text(ms):
+    """The 3DS counts its date in milliseconds since 2000, in its own time zone."""
+    return time.strftime("%Y-%m-%d %H:%M", time.gmtime(946684800 + ms / 1000))
+
+
+def pc_clock():
+    return int((time.time() - time.timezone + (time.daylight and time.localtime().tm_isdst > 0) * (time.timezone - time.altzone) - 946684800) * 1000)
+
+
+def switches():
+    st = need("0.10.0", "The powerful switches need Pocket Post 0.10.0 on the 3DS.")
+    return st["switches"], st["clock"]
+
+
+@tool("Show the 3DS's two powerful switches (start-up files, and setting the clock) and the date and time it has. Both are off whenever Pocket Post opens.")
+def show_switches():
+    on, ms = switches()
+    off = round((ms - pc_clock()) / 60000)
+    return "\n".join([f"{SWITCHES[k]}: {'ON, until Pocket Post closes or you turn it off' if on[k] else 'off'}" for k in SWITCHES] +
+                     [f"The 3DS says it is {clock_text(ms)}" + (", which matches this PC." if abs(off) < 3 else f", and this PC says {clock_text(pc_clock())}."),
+                      "Only the person can turn one on: SELECT on the 3DS, or set_switch and they press A. /Nintendo 3DS and Pocket Post's own files stay locked either way."])
+
+
+@tool("Turn one of the 3DS's powerful switches on or off. Turning one on only asks: the person must press A on the 3DS within a minute, so tell them first, and say exactly which files you mean to change. "
+      "A mistake in the start-up files can stop a 3DS starting. Turn it off again when you're done.", {"switch": SWITCH, "on": B("true asks the person to unlock it, false locks it again")}, ["switch", "on"], changes=True, danger=True)
+def set_switch(switch, on):
+    if switch not in SWITCHES:
+        raise Problem("The switches are boot and clock.")
+    switches()
+    call("POST", "/allow", {"what": switch, "on": 1 if on else 0}, timeout=75)
+    return f"{SWITCHES[switch]} is {'unlocked until Pocket Post closes or you turn it off' if on else 'locked again'}."
+
+
+@tool("Set the 3DS's date and time to this PC's. Needs the clock switch on. The HOME Menu may show the old time until the 3DS restarts.", changes=True)
+def set_clock():
+    on, _ = switches()
+    if not on["clock"]:
+        raise Problem("Setting the clock is switched off. set_switch clock asks the person to unlock it on the 3DS.")
+    r = call("POST", "/clock", {"ms": pc_clock()})
+    return f"The 3DS's date and time went from {clock_text(r['before'])} to {clock_text(r['now'])}."
 
 
 NAME = S("What to call this chat, such as its title, so the person and other chats know who is who")
