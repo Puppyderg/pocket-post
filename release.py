@@ -44,9 +44,11 @@ def main(out):
     version = re.search(r'#define APP_VERSION "([\d.]+)"', (HERE / "3ds/source/app.h").read_text("utf-8"))[1]
     if version != updates.pp.VERSION:
         raise SystemExit(f"The 3DS says {version} and the PC says {updates.pp.VERSION}. They have to match.")
-    cia = (HERE / "3ds/build/PocketPost.cia").read_bytes()
-    if f'"version":"{version}"'.encode() not in cia:
-        raise SystemExit("3ds/build/PocketPost.cia is another version. Build it again.")
+    built, elf = HERE / "3ds/build/PocketPost.cia", HERE / "3ds/build/PocketPost.elf"        # the code inside the .cia is packed, so read the version here
+    newest = max(p.stat().st_mtime for d in ("3ds/source", "3ds/updater", "plugin") for p in (HERE / d).glob("*.[ch]"))
+    if f'"version":"{version}"'.encode() not in elf.read_bytes() or built.stat().st_mtime < max(newest, elf.stat().st_mtime):
+        raise SystemExit("3ds/build/PocketPost.cia is older than the code. Build it again.")
+    cia = built.read_bytes()
     out.mkdir(parents=True, exist_ok=True)
     pc = git("archive", "--format=zip", "HEAD")
     label = make_label(version, cia, pc)
