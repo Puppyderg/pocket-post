@@ -218,6 +218,12 @@ class Bench(Office):
     def project(self, i, *states, seconds=40, text=""):
         return next(p for p in self.until(lambda s: any(p["id"] == i and p["state"] in states and text in p["text"] for p in s["projects"]), seconds)["projects"] if p["id"] == i)
 
+    def started(self, want):        # the console writes it down a moment after it says so
+        for _ in range(100):
+            if len(self.ran) >= len(want): break
+            time.sleep(.05)
+        self.assertEqual(self.ran, want)
+
     def crash(self, n, pc, seen, title):
         words = [0] * 23; words[13], words[14], words[15], words[18] = 0x08000000, 0, pc, 0
         regs, extra = struct.pack("<23I", *words), b"testgame" + struct.pack("<Q", int(title, 16)); stack = b"\0" * 64
@@ -234,7 +240,7 @@ class Bench(Office):
         i = self.post("/api/project", do="add", kind="build", name="My game", folder=str(src), command=f'"{sys.executable}" make.py', cia="game.cia", elf=str(base.ELF))["id"]
         time.sleep(1); self.assertEqual(self.project(i, "off")["text"], ""); self.post("/api/project", id=i, do="on"); time.sleep(1.5)
         self.assertEqual(self.ran, [])                                          # turning it on sends nothing by itself
-        code.write_text("two"); self.project(i, "watching", text="installed and started"); self.assertEqual(self.ran, [self.TID])
+        code.write_text("two"); self.project(i, "watching", text="installed and started"); self.started([self.TID])
         c = self.until(lambda s: s["console"]["state"] == "game")["console"]; self.assertEqual((c["title"], c["name"]), (self.TID, 'Pretend "Game"'.replace('"', c["name"][8:9]) if c["name"] else c["name"]))
         # the running game
         a = self.post("/api/speed"); time.sleep(1); b = self.post("/api/speed"); self.assertGreater(b["frames"], a["frames"]); self.assertEqual(b["values"], {"speed": 2})
@@ -242,7 +248,7 @@ class Bench(Office):
         self.post("/api/picture", keep=True); self.assertEqual(len(list((BOX / "got/game pictures").iterdir())), 2); self.post("/api/log", live=True)
         # a broken save leaves the running game alone, and the next good one replaces it
         code.write_text("bad"); p = self.project(i, "failed"); self.assertIn("main.c:3: error: bad", p["tail"]); self.assertEqual(len(self.ran), 1)
-        code.write_text("three"); self.project(i, "watching", text="installed and started", seconds=60); self.assertEqual(self.ran, [self.TID] * 2)
+        code.write_text("three"); self.project(i, "watching", text="installed and started", seconds=60); self.started([self.TID] * 2)
         end = time.time() + 20                                                  # its own stamp.h settles instead of building for ever
         while time.time() < end and self.project(i, "watching", "building", "sending", "failed")["state"] != "watching": time.sleep(.2)
         n = len(self.ran); time.sleep(5); self.assertEqual(len(self.ran), n)
@@ -251,11 +257,15 @@ class Bench(Office):
         code.write_text("four"); self.assertIn("left alone", self.project(i, "failed", seconds=60)["text"]); self.assertEqual(self.ran[-1], f"{GAME + 0xA00:016x}")
         # a crash is read with the very build that made it
         self.post("/api/project", id=i, do="off"); pp.SESSIONS.clear(); pp.close_game(); pp.finish_turn(); self.assertEqual(self.post("/api/crashes")["crashes"], [])
+        if base.ELF.is_file():
+            self.crash_lines()
+        self.post("/api/project", id=i, do="forget"); self.assertEqual(self.state()["projects"], []); self.assertTrue(code.exists())
+
+    def crash_lines(self):                                                     # needs the console build
         elf = pp.Program(str(base.ELF)); pc = next(a + 0x400 for a, d in elf.parts)
         self.crash(1, pc, elf.code(pc + 4 - 48, 48), self.TID); self.crash(2, pc, b"\1" * 48, self.TID)
         bad, good = self.post("/api/crashes")["crashes"]; self.assertFalse(bad["known"]); self.assertTrue(good["known"]); self.assertIn("Stopped in", good["lines"][1]); self.assertEqual(good["title"], self.TID)
         self.assertEqual(len(list((DEV / "sd/luma/dumps/arm11").iterdir())), 2)
-        self.post("/api/project", id=i, do="forget"); self.assertEqual(self.state()["projects"], []); self.assertTrue(code.exists())
 
     def test_copying_only_what_changed(self):
         src = BOX / "mod"; (src / "a/b").mkdir(parents=True); (src / "a/b/x.bin").write_text("x1"); (src / "y.bin").write_text("y1")

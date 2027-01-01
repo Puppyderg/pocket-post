@@ -3,4 +3,3 @@
 *.bin binary
 *.png binary
 *.gif binary
-*.sh text eol=lf
