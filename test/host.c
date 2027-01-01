@@ -203,11 +203,11 @@ int main(int c, char **v)
         static const char *const say[] = { "none", "ok", "more", "offline", "clock", "stranger", "busy", "odd", "broken" };
         Answer a = update_ask(v[2], v[3], v[4], roots, n, got); printf("%s %s\n", say[a], got); return 0;
     }
-    if (c > 7 && !strcmp(v[1], "get")) {        // get <version> <address> <port> <file of authorities> <public key in hex, or - for the real one> <where to put it>
+    if (c > 7 && !strcmp(v[1], "get")) {        // get <version> <address, or - to look each one up> <port> <file of authorities> <public key in hex, or - for the real one> <where to put it>
         static char pem[65536]; static uint8_t key[65]; WSADATA w; WSAStartup(MAKEWORD(2, 2), &w); Label l;
         FILE *f = fopen(v[5], "rb"); if (!f) return 2; size_t n = fread(pem, 1, sizeof pem - 1, f) + 1; fclose(f);
         for (int i = 0; i < 65 && strlen(v[6]) == 130; i++) { unsigned x; sscanf(v[6] + i * 2, "%2x", &x); key[i] = x; }
-        Github gh = { v[3], v[4], pem, n, strcmp(v[6], "-") ? key : GITHUB.key };
+        Github gh = { strcmp(v[3], "-") ? v[3] : NULL, v[4], pem, n, strcmp(v[6], "-") ? key : GITHUB.key };
         static const char *const say[] = { "none", "ok", "more", "offline", "clock", "stranger", "busy", "odd", "broken", "missing", "forged" };
         Answer a = update_label(&gh, v[2], &l); printf("label %s\n", say[a]); if (a != ANS_OK) return 0;
         a = update_file(&gh, &l, v[7]); printf("file %s %u\n", say[a], (unsigned)g.job_done); return 0;
