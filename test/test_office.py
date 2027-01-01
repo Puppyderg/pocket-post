@@ -329,6 +329,7 @@ class Tools(Office):
         for a, b in ((b'KEY = "04', b'KEY = "' + cls.signed.PUBLIC.encode() + b'"  # "04'), (b'API = "https', b'API = "' + at + b'/repos/x"  # "https'), (b'FILES = "https', b'FILES = "' + at + b'/dl"  # "https')):
             swap("pc/updates.py", a, b)
         swap("pc/tools.py", b"FBI_PORT = 5000", b"FBI_PORT = 5077")
+        swap("pc/tools.py", b'("ProgramFiles", "LocalAppData", "ProgramFiles(x86)")', b"()")      # a PC that has the real Azahar mustn't open it
         if version != cls.OLD:
             swap("pc/pocket_post.py", b'VERSION = "' + cls.OLD.encode(), b'VERSION = "' + version.encode())
         return out
@@ -364,8 +365,7 @@ class Tools(Office):
 
     def test_azahar(self):
         good, inside = self.game(); f = BOX / "try me.cia"; f.write_bytes(good)
-        env = {k: str(BOX) for k in ("ProgramFiles", "LocalAppData", "ProgramFiles(x86)")}
-        code, _, err = finish(command("try", f, **env)); self.assertEqual(code, 1); self.assertIn("can't find Azahar", err)
+        code, _, err = finish(command("try", f)); self.assertEqual(code, 1); self.assertIn("can't find Azahar", err)
         (BOX / "office/tools/tools.json").write_text(json.dumps({"azahar": str(BOX / "azahar.bat")}))
         code, out, err = finish(command("try", f)); self.assertEqual((code, err), (0, "")); self.assertIn("starting in Azahar", out)
         for _ in range(100):
