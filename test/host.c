@@ -118,6 +118,7 @@ static void scene(const char *n)
         g.games_open = g.games_ready = true; g.ngames = 8; g.pick = 2; g.loader = strcmp(n, "games-off") != 0;
         for (int i = 0; i < 8; i++) { g.games[i].id = i + 1; strcpy(g.games[i].name, names[i]); g.games[i].seen = i == 0 || i == 2 ? SEEN_ON : i == 3 ? SEEN_OTHER : SEEN_OFF; }
     }
+    if (!strncmp(n, "start", 5)) g.opened = t - atoi(n + 5);
     if (!strcmp(n, "more")) g.more = true;
     if (!strcmp(n, "race")) g.last_contact = t + 5;       // stamped just after the frame read the clock
     if (!strcmp(n, "nowifi")) { g.online = false; g.ip[0] = 0; }

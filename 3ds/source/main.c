@@ -307,6 +307,7 @@ static void keys(void)
     hidScanInput();
     u32 k = hidKeysDown(), held = hidKeysHeld(); touchPosition t = {0};
     if (k & KEY_TOUCH) hidTouchRead(&t);
+    if (k && ui_opening(pl_ms())) { g.opened = 0; return; }        // any button skips the start animation, and does nothing else
     g.more = held & KEY_L;
     bool asking = g.ask == ASK_WAITING, row = t.py >= 84 && t.py < 114;
     if (asking) {
@@ -352,6 +353,7 @@ int main(void)
     if (net && pl_title_installed(UPDATER_ID)) { pl_uninstall(UPDATER_ID); remove("sdmc:" APP_DIR "/update.cia"); }     // we are back, so its job is done
 
     bool held = false;
+    g.opened = pl_ms();
     while (net && aptMainLoop() && !g.quit && !g.launch) {
         keys();
         bool busy = g.job != JOB_NONE;

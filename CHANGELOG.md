@@ -2,6 +2,15 @@
 
 Newest first. Every version so far is a beta, tested on one New 3DS.
 
+## 0.5.0 (not released yet)
+
+**Taking turns.** Several Claude chats can share one 3DS without getting in each other's way.
+
+- **Commands line up by themselves.** Installs, launches and button presses wait for their turn. Quick looks only wait while a command is running.
+- **Chats can reserve the 3DS** for a job of several steps, and leave each other notes to agree on a better order.
+- **You can ask Claude** who is using the 3DS, or to move something to the front.
+- **A start animation.** A sealed envelope opens and the red panda jogs out to work. Any button skips it.
+
 ## 0.4.0
 
 **See and play.** Claude can now look at a running game and play it, not just install it.

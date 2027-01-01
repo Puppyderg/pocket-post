@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define APP_VERSION "0.4.0"
+#define APP_VERSION "0.5.0"
 #ifndef APP_PORT
 #define APP_PORT 4950
 #endif
@@ -46,6 +46,7 @@ typedef struct {
     uint64_t message_at;
 
     bool want_new_code, want_forget;
+    uint64_t opened;            // when the start animation began, 0 = over or skipped
     bool more;                  // L is held, so the bottom line shows what it adds
 
     // The Games screen. The network thread fills the list and does the switching.
@@ -120,6 +121,7 @@ void pake_point(const char *code, uint8_t out[32]);
 // ---- ui.c ----
 void ui_top(uint64_t now, float eye);       // eye: -1..1 for 3D, 0 for flat
 void ui_bottom(uint64_t now);
+bool ui_opening(uint64_t now);              // is the envelope still in the way?
 bool ui_games(void);                        // is the Games screen the one showing?
 
 // ---- drawing, supplied by the platform ----

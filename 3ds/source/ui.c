@@ -50,7 +50,48 @@ static void card(float x, float y, float w, float h)
     box(x, y + 2, w, h, 0x00000040); box(x, y, w, h, EDGE); box(x + 2, y + 2, w - 4, h - 4, PAPER);
 }
 
-void ui_top(uint64_t now, float eye)
+// ---- the start: an envelope with a paw seal opens, and the panda jogs out to work. Everything else is already running behind it.
+#define OPEN_AT 750
+#define OPEN_FOR 500
+#define HOME_AT 1700
+
+static uint64_t intro(uint64_t now)         // milliseconds into it, or past the end
+{
+    if (!g.opened || g.ask == ASK_WAITING || g.job != JOB_NONE) return HOME_AT;
+    return now > g.opened ? now - g.opened : 0;
+}
+
+bool ui_opening(uint64_t now) { return intro(now) < OPEN_AT + OPEN_FOR; }
+
+static void envelope(uint64_t t, int w, float eye)
+{
+    if (t >= OPEN_AT + OPEN_FOR) return;
+    float p = t > OPEN_AT ? (t - OPEN_AT) / (float)OPEN_FOR : 0; p = p * p * (3 - 2 * p);
+    int low = (int)(p * 250) & ~1, up = -((int)(p * 170) & ~1), mid = w / 2; float e = eye * 2;
+    gfx_rect(0, low, w, 240, PAPER);
+    for (int x = 0; x < w; x += 40) { gfx_rect(x, low + 228, 20, 12, RED); gfx_rect(x + 20, low + 228, 20, 12, TEAL); }     // airmail edge
+    for (int y = 0; y < 112; y += 4) {      // the flap, a triangle in steps
+        int in = y * mid / 112 & ~1;
+        gfx_rect(in, y + up + 4, w - 2 * in, 4, 0x3B2A4A30); gfx_rect(in, y + up, w - 2 * in, 4, EDGE);
+        gfx_rect(in + 4, y + up, w - 2 * in - 8 > 0 ? w - 2 * in - 8 : 0, 4, 0xF3E2C6FF);
+    }
+    if (w == 400) {
+        gfx_text("Pocket Post", mid + e, low + 148, 1.15f, INK, AL_CENTER, 0);
+        gfx_text("Special delivery!", mid + e, low + 188, .55f, SOFT, AL_CENTER, 0);
+    }
+    if (t < 200) return;
+    int big = t < 260 ? 6 : 0, x = mid - 24, y = up + 84 + (t >= 260 && t < 320 ? 2 : 0);       // pressed on with a thump
+    box(x - big + e, y + 2 - big, 48 + 2 * big, 48 + 2 * big, 0x00000040); box(x - big + e, y - big, 48 + 2 * big, 48 + 2 * big, RED);
+    box(x + 15 + e, y + 24, 18, 14, PAPER);                                                     // a paw
+    gfx_rect(x + 9 + e, y + 17, 6, 8, PAPER); gfx_rect(x + 17 + e, y + 10, 6, 8, PAPER); gfx_rect(x + 25 + e, y + 10, 6, 8, PAPER); gfx_rect(x + 33 + e, y + 17, 6, 8, PAPER);
+}
+
+static void top(uint64_t now, float eye);
+static void bottom(uint64_t now);
+void ui_top(uint64_t now, float eye) { top(now, eye); envelope(intro(now), 400, eye); }
+void ui_bottom(uint64_t now) { bottom(now); envelope(intro(now), 320, 0); }
+
+static void top(uint64_t now, float eye)
 {
     static Mood was; static uint64_t from;
     Mood m = mood(now);
@@ -97,6 +138,11 @@ void ui_top(uint64_t now, float eye)
     }
 
     float mx = 196;
+    uint64_t in = intro(now);
+    if (in < HOME_AT) {         // on the way out of the hut
+        float p = in > OPEN_AT ? (in - OPEN_AT) / (float)(HOME_AT - OPEN_AT) : 0;
+        mx = (int)(40 + 156 * p) & ~1; f = SPR_JOG + (int)(in / 90) % 8; say[0] = 0; m = MOOD_IDLE;
+    }
     gfx_rect(mx + 26 + eye * 2.5f, 188, 76, 6, 0x00000050);
     gfx_sprite(f, mx + eye * 2.5f, 70, 2);
 
@@ -165,7 +211,7 @@ static void games(void)
     else { gfx_text("A  Switch", 10, 215, .46f, 0xD8CBEFFF, AL_LEFT, 0); gfx_text("Left/Right  Page", 160, 215, .46f, 0xD8CBEFFF, AL_CENTER, 0); gfx_text("B  Back", 310, 215, .46f, 0xD8CBEFFF, AL_RIGHT, 0); }
 }
 
-void ui_bottom(uint64_t now)
+static void bottom(uint64_t now)
 {
     if (ui_games()) { games(); return; }
     char a[96], b[32], c[32];

@@ -89,6 +89,10 @@ In Git Bash, set `MSYS_NO_PATHCONV=1` first, or it rewrites paths that start wit
 
 ![Every screen, as drawn by the test build](art/screens-preview.png)
 
+### Several chats at once
+
+Chats on the same PC take turns with the 3DS by themselves. Ask Claude "who is using the 3DS?" to see the queue, or ask it to move something to the front. Restart chats that were open before you updated, or they won't know about the queue. Scripts can share a chat's turn by setting `POCKETPOST_CHAT` to the same name for each command.
+
 ## Good to know
 
 - It only works while it's open on the screen. Launching a title closes it, so you have to reopen it afterwards. Claude can bring it back if the title has *see and play* turned on or is a test build with the helper library.
@@ -115,6 +119,7 @@ bash test/build_host.sh /c/path/to/w64devkit/bin
 test/build/host.exe unit
 python test/test_all.py test/build/host.exe T
 python test/test_all.py test/build/host.exe Library
+python test/test_turns.py
 ```
 
 | Folder | |
