@@ -2,6 +2,10 @@
 
 Newest first. Every version so far is a beta, tested on one New 3DS.
 
+## Not released yet
+
+- **Changing the 3DS's date no longer crashes Pocket Post.** Its animations kept time with the 3DS clock, so a big jump broke the drawing. Found on a New 3DS when the clock was moved back 25 years; the fix is built but not yet tried there.
+
 ## 0.9.1
 
 **Closing no longer restarts your 3DS.** A small release that fixes the one rough edge in 0.9.0.
