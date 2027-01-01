@@ -6,7 +6,6 @@ Newest first. Every version so far is a beta, tested on one New 3DS.
 
 - **Closing Pocket Post should no longer restart the 3DS.** It asked for the New 3DS's largest memory mode, which it never needed. Leaving that mode is the likely cause of a "please wait" and a restart. *Not tried on a 3DS yet.*
 - **Closing never waits long for the network.** A slow update check used to be able to hold it up.
-- **Our own start screen.** The red panda and a parcel, in place of the homebrew logo. *Not tried on a 3DS yet.*
 
 ## 0.9.0
 
