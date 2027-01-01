@@ -115,6 +115,8 @@ In Git Bash, set `MSYS_NO_PATHCONV=1` first, or it rewrites paths that start wit
 | Files | List, search, copy both ways, make folders, move, delete |
 | Titles | List, install from the PC or SD card, launch, uninstall |
 | Saves | Back up and restore, including game cards and the extra data some games keep outside their save. Backups go in `/3ds/PocketPost-saves` |
+| Mods | Drop a folder or zip on Pocket Post Office and switch each mod on and off. Turning one off keeps its files, in `/3ds/PocketPost-mods`. If it isn't sure what something is or which game it's for, it asks |
+| Save editing | Edit backs a save up, opens it in your own editor, and puts it back when you say so. Saves the 3DS can't open as files, such as Game Boy Advance ones, can only be backed up |
 | Homebrew | Install a new build, launch it, then read the crash dump if it crashed. Give it the matching `.elf` (built with `-g`) to see the function and line |
 | On your PC | Keep dated copies of every save, copy new Luma screenshots as PNGs, and get a report of what fills the SD card (it deletes nothing) |
 | Any game | Turn on *see and play* for a game, and Claude can look at both screens, press buttons, move the sticks, touch the screen and close it again. Press Y in Pocket Post for the switches |
@@ -162,6 +164,7 @@ python test/test_all.py test/build/host.exe T
 python test/test_all.py test/build/host.exe Library
 python test/test_turns.py
 python test/test_office.py test/build/host.exe Office
+python test/test_players.py test/build/host.exe
 python test/test_signed.py test/build/host.exe
 ```
 

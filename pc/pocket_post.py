@@ -1239,7 +1239,7 @@ def restore_save_from_pc(title, folder):
         raise Problem("That save belongs to a different game, so nothing was changed.")
     kind = "extra" if "-extra" in src.name else "save"
     save_kind(kind)
-    base, made = f"{SAVES}/{tid}/from-PC-{time.strftime('%Y%m%d-%H%M%S')}{'-extra' if kind == 'extra' else ''}", set()
+    base, made = f"{SAVES}/{tid}/from-PC-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}{'-extra' if kind == 'extra' else ''}", set()
 
     def folder_on_card(path):
         if path not in made:

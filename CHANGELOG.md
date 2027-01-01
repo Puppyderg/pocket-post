@@ -2,6 +2,15 @@
 
 Newest first. Every version so far is a beta, tested on one New 3DS.
 
+## Next (not released yet)
+
+**Mods, saves and files, for players.** Three new tabs in Pocket Post Office. The 3DS app doesn't change.
+
+- **Drop a mod, flip a switch.** Folders and zips both work. Turning a mod off keeps its files on the SD card, and it never replaces files from another mod. If a download holds several versions, or doesn't say which game it's for, it asks.
+- **Edit a save in your own editor.** It makes a fresh backup, opens a copy, and puts it back when you say so. Then it reads the save again to check it. If you played in between, it tells you first.
+- **Put back any older backup,** or back up every save with one button.
+- **Browse the SD card.** Drop files in, copy them out, rename and delete. System areas are locked, and deleting always asks.
+
 ## 0.8.0
 
 **A setup program, updates with one button, and more tools to work with.**

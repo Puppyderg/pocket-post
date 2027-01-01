@@ -28,12 +28,14 @@ from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pocket_post as pp  # noqa: E402
 import bench  # noqa: E402
+import players  # noqa: E402
 import tools  # noqa: E402
 import updates  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 OFFICE = Path(os.environ.get("POCKETPOST_OFFICE", pp.CONFIG.with_name(".pocketpost-office")))
 JOBS, OUTBOX, OPEN = OFFICE / "jobs", OFFICE / "outbox", OFFICE / "window.json"
+MODS = OFFICE / "mods coming in"
 NEWS, RELEASES = OFFICE / "updates.json", OFFICE / "updates"
 DAY = 86400
 ACTIVE = ("waiting", "sending")
@@ -249,6 +251,68 @@ def update_3ds(a):
             pass
 
 
+def in_line(a, task, minutes, work):
+    """A longer job for the window, in its turn. work does it and returns what to say."""
+    job = Job(a.job)
+    pp.STAYS.append(True)
+    threading.Thread(target=pp.beating, daemon=True).start()
+    pp.ME["name"] = "Pocket Post Office"
+    try:
+        job.say(turn=stand_in_line(task, minutes, 720, lambda n, place, who: job.say(state="waiting", turn=n)))
+        job.say(state="sending", text="")
+        with pp.my_turn(task, False, minutes):
+            text = work(job)
+        job.say(state="done", text=text)
+        return 0
+    except pp.Problem as e:
+        job.say(state="gone" if isinstance(e, Gone) else "failed", text=str(e))
+        return 1
+    except Exception as e:
+        job.say(state="failed", text=f"Something unexpected went wrong ({type(e).__name__}: {e}).")
+        raise
+    finally:
+        try:
+            pp.finish_turn()
+        except (pp.Problem, OSError):
+            pass
+
+
+def add_mod(a):
+    d = read_job(a.job)
+
+    def work(job):
+        room = OFFICE / "mod files" / a.job
+        room.mkdir(parents=True, exist_ok=True)
+        try:
+            players.add_mod(job, d["mod"], room)
+        finally:
+            shutil.rmtree(room, ignore_errors=True)
+        shutil.rmtree(MODS / a.job, ignore_errors=True)         # only ever the copy made when it was dropped here
+        if not d["mod"]["on"]:
+            return "Added, and off for now. Turn it on in the Mods tab."
+        job.say(text="Turning it on")
+        try:
+            return "Added. " + players.switch(d["mod"]["id"], "on")
+        except (pp.Dropped, pp.NoAnswer):
+            raise
+        except pp.Problem as e:
+            return f"Added, but it's off. {e}"
+    return in_line(a, f"add the mod {d['name'][:40]}", 2 + d["size"] // 30_000_000 + d["mod"]["pick"]["files"] // 200, work)
+
+
+def back_up_saves(a):
+    def work(job):
+        job.say(text="Copying saves to this PC")
+        new = 0
+        while True:                     # it pauses every few minutes, and carries on where it was
+            said = pp.save_backups_to_pc()
+            new += int(re.search(r"(\d+) new or changed", said)[1])
+            bad = re.search(r"(\d+) didn't work", said)
+            if "Paused with" not in said:
+                return f"Every save is backed up. {new} were new or changed." if not bad else f"{new} were new or changed, and {bad[1]} didn't work: " + " ".join(x.strip() for x in said.splitlines() if x.startswith("  ") and not x.startswith("  saved"))
+    return in_line(a, "back up every save", 5, work)
+
+
 # ------------------------------------------------------------------ the window
 # A page shown by the browser engine that comes with Windows. Only this PC can reach it, and every request needs a secret
 # that was made when the window opened.
@@ -258,6 +322,7 @@ class Desk:
         self.key, self.seen, self.console = secrets.token_urlsafe(24), time.time(), {"state": "looking"}
         self.wake, self.picking, self.jobs = threading.Event(), threading.Lock(), jobs
         self.bench, self.tools = bench.Bench(OFFICE / "desk", self), tools.Tools(OFFICE / "tools", self)
+        self.saves, self.coming = players.Saves(OFFICE / "saves"), {}
         self.restart, self.updating, self.checking = False, threading.Lock(), ""
         try:
             self.news = dict(json.loads(NEWS.read_text("utf-8")))
@@ -377,7 +442,7 @@ class Desk:
             turns = [{"n": e["n"], "name": e["name"], "task": e["task"], "minutes": e["minutes"], "has": bool(e["since"]), "busy": e["busy"],
                       "left": max(0, round(((e["busy"] and e.get("ready") or e["until"]) - now) / 60)) if e["since"] else 0} for e in q["turns"]]
         return {"console": self.console, "turns": turns, "jobs": [{k: v for k, v in j.items() if k != "file"} for j in jobs()],
-                "projects": [p.shown() for p in list(self.bench.projects.values())], "crash": self.bench.crash_new, "tools": self.tools.shown(), "news": self.shown_news(),
+                "projects": [p.shown() for p in list(self.bench.projects.values())], "crash": self.bench.crash_new, "tools": self.tools.shown(), "news": self.shown_news(), "editing": self.saves.shown(),
                 "command": str(HERE.parent / "pocketpost.bat"), "version": pp.VERSION}
 
     # ---- what the buttons do
@@ -406,6 +471,74 @@ class Desk:
         self.go(i)
         return i
 
+    # ---- mods and saves
+    def mod_folder(self, i):
+        if i not in self.coming:
+            raise pp.Problem("That mod isn't here any more. Add it again.")
+        return MODS / i
+
+    def mod_begin(self):
+        i = secrets.token_hex(6)
+        self.coming[i] = None
+        (MODS / i).mkdir(parents=True)
+        return {"id": i}
+
+    def mod_file(self, i, name, size, read):
+        """One file of a mod that was dropped here."""
+        to = self.mod_folder(i) / "in"
+        parts = name.split("/")
+        if not all(players.good_name(p) for p in parts):
+            raise pp.Problem(f"{name} has a name that can't be used.")
+        to = to.joinpath(*parts)
+        if shutil.disk_usage(MODS).free < size + 500e6:
+            raise pp.Problem("This PC's drive is too full to copy that here.")
+        to.parent.mkdir(parents=True, exist_ok=True)
+        with open(to, "xb") as f:
+            while size:
+                d = read(min(1 << 20, size))
+                if not d:
+                    raise pp.Problem("The file didn't arrive whole.")
+                f.write(d)
+                size -= len(d)
+
+    def mod_look(self, i, src=None):
+        """What is in it, and which games it could be for."""
+        if src is None:
+            got = list((self.mod_folder(i) / "in").iterdir())
+            src = got[0] if len(got) == 1 else self.mod_folder(i) / "in"
+        name = src.stem if src.is_file() else src.name if src.name != "in" else "My mod"
+        picks = players.choices(players.files_in(src))
+        with bench.HANDS, players.look():
+            have = sorted(players.games().values(), key=lambda g: g["name"].lower())
+        self.coming[i] = {"src": str(src), "picks": picks}
+        return {"id": i, "name": name[:60], "picks": picks, "games": have}
+
+    def mod_add(self, d):
+        i = d["id"]
+        self.mod_folder(i)
+        c = self.coming[i]
+        pick = c["picks"][int(d["pick"])]
+        players.wanted(players.files_in(c["src"]), pick)      # says now, not halfway, if something in it can't be used
+        name = str(d["name"]).strip()[:60] or "My mod"
+        write_job(i, {"id": i, "file": "", "name": name, "size": pick["size"], "start": False, "copy": True, "state": "waiting", "text": "", "turn": 0, "made": time.time(), "at": time.time(),
+                      "mod": {"id": i, "src": c["src"], "pick": pick, "title": pp.title_id(d["title"]), "name": name, "on": bool(d.get("on"))}})
+        del self.coming[i]
+        self.go(i)
+
+    def mod_drop(self, i):
+        if self.coming.pop(i, 0) != 0:
+            shutil.rmtree(MODS / i, ignore_errors=True)
+
+    def all_saves(self):
+        for j in jobs():
+            if "saves" in j:
+                if j["state"] in ACTIVE:
+                    raise pp.Problem("That's already on its way.")
+                self.clear(j["id"])
+        i = secrets.token_hex(6)
+        write_job(i, {"id": i, "file": "", "name": "Back up every save", "size": 0, "start": False, "copy": False, "saves": True, "state": "waiting", "text": "", "turn": 0, "made": time.time(), "at": time.time()})
+        self.go(i)
+
     def add(self, path, start=False, copy=False):
         i = secrets.token_hex(6)
         write_job(i, {"id": i, "file": str(path), "name": Path(path).name, "size": os.path.getsize(path), "start": bool(start), "copy": copy,
@@ -432,6 +565,8 @@ class Desk:
         write_job(i, j)
         if "update" in j:
             return self.spawn("update3ds", j["update"], "--job", i)
+        if "mod" in j or "saves" in j:
+            return self.spawn("addmod" if "mod" in j else "saves", "--job", i)
         replace = replace or "project" in j
         self.spawn("send", j["file"], "--job", i, "--name", "Pocket Post Office", "--wait", "720", *(["--close"] if "project" in j else []), *(["--start"] if j["start"] else []), *([] if replace else ["--keep"]))
 
@@ -446,7 +581,7 @@ class Desk:
         if j["state"] in ACTIVE:
             raise pp.Problem("That one is still on its way.")
         if j["copy"]:                   # only ever the copy made when it was dropped here
-            shutil.rmtree(OUTBOX / i, ignore_errors=True)
+            shutil.rmtree((MODS if "mod" in j else OUTBOX) / i, ignore_errors=True)
         job_file(i).unlink(missing_ok=True)
 
     def transfer(self, do):
@@ -472,7 +607,11 @@ class Desk:
                "cia": "[f.askopenfilename(parent=r, title='Choose the .cia the build makes', filetypes=[('3DS installers', '*.cia')])]",
                "elf": "[f.askopenfilename(parent=r, title='Choose the .elf from the build', filetypes=[('Programs with names', '*.elf')])]",
                "azahar": "[f.askopenfilename(parent=r, title='Choose azahar.exe', filetypes=[('Azahar', 'azahar*.exe')])]",
-               "folder": "[f.askdirectory(parent=r, title='Choose the folder to watch')]"}[what]
+               "folder": "[f.askdirectory(parent=r, title='Choose the folder to watch')]",
+               "mod folder": "[f.askdirectory(parent=r, title='Choose the mod\\'s folder')]",
+               "mod zip": "[f.askopenfilename(parent=r, title='Choose the mod', filetypes=[('Zip files', '*.zip')])]",
+               "editor": "[f.askopenfilename(parent=r, title='Choose your save editor', filetypes=[('Programs', '*.exe')])]",
+               "files": "list(f.askopenfilenames(parent=r, title='Choose files to copy to the SD card'))"}[what]
         if not self.picking.acquire(blocking=False):
             raise pp.Problem("The file chooser is already open. It may be behind this window.")
         try:
@@ -531,13 +670,13 @@ class Web(BaseHTTPRequestHandler):
             return self.answer(403, {"error": "No."}, keep=False)
         try:
             u = urlsplit(self.path)
-            if u.path == "/api/drop":
-                return self.answer(200, self.drop(parse_qs(u.query), size))
+            if u.path in ("/api/drop", "/api/mod-file", "/api/put"):
+                return self.answer(200, self.take(u.path, parse_qs(u.query), size) or {})
             if size > 10000:
                 return self.answer(413, {"error": "Too long."}, keep=False)
             self.answer(200, self.act(u.path, json.loads(self.rfile.read(size) or b"{}")) or {})
         except pp.Problem as e:
-            self.answer(409, {"error": str(e)}, keep=u.path != "/api/drop")
+            self.answer(409, {"error": str(e)}, keep=u.path not in ("/api/drop", "/api/mod-file", "/api/put"))
         except (OSError, ValueError, KeyError, TypeError) as e:
             self.answer(400, {"error": f"That didn't work ({type(e).__name__}: {e})."}, keep=False)
 
@@ -581,6 +720,46 @@ class Web(BaseHTTPRequestHandler):
             if not p:
                 return {}
             return desk.tools.choose_azahar(p[0]) if d["do"] == "find" else {"said": desk.tools.azahar.run(p[0])}
+        elif path == "/api/mods":
+            return players.mods()
+        elif path == "/api/mod":
+            if d["do"] == "adopt":
+                return players.adopt(d["id"])
+            return {"said": players.switch(d["id"], d["do"])}
+        elif path == "/api/mod-begin":
+            return desk.mod_begin()
+        elif path == "/api/mod-look":
+            return desk.mod_look(d["id"])
+        elif path == "/api/mod-choose":
+            p = desk.choose("mod zip" if d.get("zip") else "mod folder")
+            return desk.mod_look(desk.mod_begin()["id"], Path(p[0])) if p else {}
+        elif path == "/api/mod-add":
+            desk.mod_add(d)
+        elif path == "/api/mod-drop":
+            desk.mod_drop(d["id"])
+        elif path == "/api/saves":
+            return desk.saves.listed()
+        elif path == "/api/save":
+            s, do = desk.saves, d["do"]
+            if do == "all":
+                return desk.all_saves()
+            if do == "older":
+                return s.older(d["id"], d["which"])
+            if do == "put":
+                return s.put_back(d["id"], d.get("sure") or False)
+            if do == "editor":
+                p = desk.choose("editor")
+                return s.choose_editor(d["id"], p[0]) if p else {}
+            {"edit": s.edit, "show": s.show, "finish": s.finish}[do](d["id"])
+        elif path == "/api/saves-folder":
+            desk.saves.base.mkdir(parents=True, exist_ok=True)
+            os.startfile(desk.saves.base) if os.name == "nt" else subprocess.Popen(["xdg-open", str(desk.saves.base)])
+        elif path == "/api/files":
+            return players.folder(d["path"])
+        elif path == "/api/file":
+            return players.file_action(d)
+        elif path == "/api/files-choose":
+            return {"exists": [x["exists"] for x in (players.put_file(p, d["path"], Path(p).name, False) for p in desk.choose("files")) if x]}
         elif path == "/api/pictures-folder":
             where = pp.DOWNLOADS / "game pictures"
             where.mkdir(parents=True, exist_ok=True)
@@ -594,11 +773,33 @@ class Web(BaseHTTPRequestHandler):
         else:
             raise pp.Problem("Nothing here.")
 
+    def take(self, path, query, size):
+        if path == "/api/drop":
+            return self.drop(query, size)
+        if path == "/api/mod-file":
+            return self.desk.mod_file(query["id"][0], query["name"][0], size, self.rfile.read)
+        i = secrets.token_hex(6)        # a file for the SD card: copied here, sent, and removed again
+        part = OFFICE / f"{i}.part"
+        try:
+            if shutil.disk_usage(OFFICE).free < size + 500e6:
+                raise pp.Problem("This PC's drive is too full to copy that here.")
+            with open(part, "wb") as f:
+                left = size
+                while left:
+                    d = self.rfile.read(min(1 << 20, left))
+                    if not d:
+                        raise pp.Problem("The file didn't arrive whole.")
+                    f.write(d)
+                    left -= len(d)
+            return players.put_file(part, query["path"][0], query["name"][0], query.get("over") == ["1"])
+        finally:
+            part.unlink(missing_ok=True)
+
     def drop(self, query, size):
         """A file dropped on the window. The page can't say where it is, so it is copied here and removed afterwards."""
         name = pp.safe_name(query["name"][0])
         if not name.lower().endswith(".cia"):
-            raise pp.Problem(f"{name} isn't a .cia file. Mods and saves come in a later version.")
+            raise pp.Problem(f"{name} isn't a .cia file.")
         return {"id": self.desk.take_in(name, size, self.rfile.read, query.get("start") == ["1"])}
 
 
@@ -642,6 +843,9 @@ def window(a):
         return 0
     kept = {j["id"] for j in jobs()}
     for d in OUTBOX.glob("*") if OUTBOX.exists() else ():       # copies whose job is gone
+        if d.is_dir() and d.name not in kept and re.fullmatch(r"[0-9a-f]{12}", d.name):
+            shutil.rmtree(d, ignore_errors=True)
+    for d in MODS.glob("*") if MODS.exists() else ():           # mods nobody finished adding
         if d.is_dir() and d.name not in kept and re.fullmatch(r"[0-9a-f]{12}", d.name):
             shutil.rmtree(d, ignore_errors=True)
     desk = Web.desk = Desk()
@@ -697,6 +901,8 @@ def main(argv):
     sub.add_parser("try").add_argument("file")
     u = sub.add_parser("update3ds")
     u.add_argument("version")
+    sub.add_parser("addmod").add_argument("--job", required=True)
+    sub.add_parser("saves").add_argument("--job", required=True)
     for x in (s, r, u):
         x.add_argument("--job", help=argparse.SUPPRESS)
     w = sub.add_parser("window")
@@ -709,8 +915,8 @@ def main(argv):
     if a.help or not a.do:
         print(__doc__)
         return 0
-    if a.do in ("send", "resume", "window", "update3ds"):
-        return {"send": send, "resume": resume, "window": window, "update3ds": update_3ds}[a.do](a)
+    if a.do in ("send", "resume", "window", "update3ds", "addmod", "saves"):
+        return {"send": send, "resume": resume, "window": window, "update3ds": update_3ds, "addmod": add_mod, "saves": back_up_saves}[a.do](a)
     try:
         if a.do == "try":
             print(tools.Tools(OFFICE / "tools").azahar.run(a.file))
