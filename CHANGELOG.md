@@ -2,9 +2,11 @@
 
 Newest first. Every version so far is a beta, tested on one New 3DS.
 
-## 0.8.0 (not released yet)
+## 0.8.0
 
 **A setup program, updates with one button, and more tools to work with.**
+
+![The setup window](art/release/setup.png)
 
 - **One file to install on the PC.** `PocketPost-Setup.exe` brings everything it needs, so you don't need Python or Claude. It installs without admin rights, and comes off again from Windows' list of apps.
 - **Connect Claude by copying one line** from the Tools tab.
@@ -13,6 +15,16 @@ Newest first. Every version so far is a beta, tested on one New 3DS.
 - **Every update has to be signed.** The signing key isn't on GitHub, so a file swapped there is refused. So is an old version posted as a new one.
 - **Try a build in Azahar,** the 3DS emulator, from the new Tools tab, from a project, or with `pocketpost try game.cia`. Nothing gets installed in Azahar.
 - **Programs that send to FBI work too.** Turn it on in the Tools tab and point them at 127.0.0.1. Their `.cia` files join the line. Only programs on the same PC can connect.
+
+![The Tools tab](art/release/tools-tab.png)
+
+*The Tools tab, with example data.*
+
+![The 3DS offering a new version](art/release/update-offer.png)
+
+*What the 3DS shows when there's a new version. The number is made up.*
+
+If you have 0.7.1 or older, move to this one the way you did before, one last time.
 
 ## 0.7.1
 
