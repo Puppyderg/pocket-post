@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <time.h>
 
-#define APP_VERSION "0.9.0"
+#define APP_VERSION "0.9.1"
 #ifndef APP_PORT
 #define APP_PORT 4950
 #endif
