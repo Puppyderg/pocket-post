@@ -1,5 +1,5 @@
 """The window and the one-line command, against the 3DS app's real server code on a pretend SD card.
-usage: python test_office.py <host.exe>     (uses port 4953 on this PC only, or POCKETPOST_PORT)"""
+usage: python test_office.py <host.exe> [Office or Bench]     (one at a time; uses port 4953 on this PC only, or POCKETPOST_PORT)"""
 import atexit
 import http.client
 import json
@@ -7,7 +7,9 @@ import os
 import shutil
 import subprocess
 import sys
+import struct
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -40,6 +42,10 @@ class Office(unittest.TestCase):
         for d in ("sd/cias", "titles", "saves"):
             (DEV / d).mkdir(parents=True)
         cls.p = base.start()
+        cls.window()
+
+    @classmethod
+    def window(cls):
         pp.pair_3ds((DEV / "code.txt").read_text(), "127.0.0.1")
         quiet = Path(sys.executable).with_name("pythonw.exe")         # what the launcher uses, and so what its installs run in
         cls.w = command("window", "--quiet", exe=str(quiet) if quiet.exists() else sys.executable)
@@ -93,6 +99,9 @@ class Office(unittest.TestCase):
     def test_send_start_and_exit_codes(self):
         f = self.file("build.cia", GAME + 0x100)
         code, out, err = finish(command("send", f, "--start")); self.assertEqual((code, err), (0, "")); self.assertIn("Starting it now", out)
+        for _ in range(100):
+            if (DEV / "launched.txt").exists(): break
+            time.sleep(.05)
         self.assertEqual((DEV / "launched.txt").read_text(), f"{GAME + 0x100:016x}")
         self.assertEqual(finish(command("send", f))[0], 0)                      # a newer build goes over the old one
         self.assertEqual(finish(command("send", f, "--keep"))[0], 3)
@@ -170,6 +179,112 @@ class Office(unittest.TestCase):
         s, d = self.ask("/api/drop?name=..%5C..%5Cx.cia", cia(GAME + 0x900)); self.assertEqual(s, 200)
         self.assertFalse((BOX / "x.cia").exists()); self.job(d["id"], "done"); self.ask("/api/job", {"id": d["id"], "do": "clear"})
         self.assertNotIn("file", json.dumps([list(j) for j in self.state()["jobs"]]))
+
+
+class Bench(Office):
+    """The developer desk, with a pretend game that takes turns with Pocket Post as on a real 3DS."""
+    TID = "000400000f3c3200"
+
+    @classmethod
+    def setUpClass(cls):
+        for d in ("sd/luma/dumps/arm11", "titles", "saves"):
+            (DEV / d).mkdir(parents=True)
+        base.mark("swap"); cls.on, cls.ran = True, []
+        cls.t = threading.Thread(target=cls.console, daemon=True); cls.t.start()
+        for _ in range(200):
+            if pp.is_pocketpost("127.0.0.1"): break
+            time.sleep(.05)
+        time.sleep(.1); cls.window()
+
+    @classmethod
+    def console(cls):
+        game = str(Path(HOST).resolve().with_name("host_game.exe"))
+        while cls.on:
+            base.mark("launched.txt", False)
+            cls.p = subprocess.Popen([os.path.abspath(HOST), "serve", str(DEV)], cwd=BOX); atexit.register(cls.p.kill); cls.p.wait()
+            what = (DEV / "launched.txt").read_text() if cls.on and (DEV / "launched.txt").exists() else ""
+            if what:
+                cls.ran.append(what); cls.g = subprocess.Popen([game, what], cwd=DEV); atexit.register(cls.g.kill); cls.g.wait()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.w.kill(); cls.w.communicate(); cls.on = False; base.mark("quit")
+        if getattr(cls, "g", None): cls.g.kill()
+        cls.t.join(15); time.sleep(.5); shutil.rmtree(BOX, ignore_errors=True)
+
+    def post(self, path, **d):
+        s, r = self.ask(path, d); self.assertEqual(s, 200, r); return r
+
+    def project(self, i, *states, seconds=40, text=""):
+        return next(p for p in self.until(lambda s: any(p["id"] == i and p["state"] in states and text in p["text"] for p in s["projects"]), seconds)["projects"] if p["id"] == i)
+
+    def crash(self, n, pc, seen, title):
+        words = [0] * 23; words[13], words[14], words[15], words[18] = 0x08000000, 0, pc, 0
+        regs, extra = struct.pack("<23I", *words), b"testgame" + struct.pack("<Q", int(title, 16)); stack = b"\0" * 64
+        d = struct.pack("<10I", 0xDEADC0DE, 0xDEADCAFE, 0x00010002, 11, 3, 0, len(regs), len(seen), len(stack), len(extra)) + regs + seen + stack + extra
+        (DEV / f"sd/luma/dumps/arm11/crash_dump_{n:08d}.dmp").write_bytes(d)
+
+    def test_save_build_run_and_all_that_follows(self):
+        src = BOX / "my game"; (src / "source").mkdir(parents=True); code = src / "source/main.c"; code.write_text("one")
+        (src / "make.py").write_text("import sys,pathlib,random\nsys.path.insert(0,%r)\nt=pathlib.Path('source/main.c').read_text()\n"
+            "print('compiling '+t)\nif 'bad' in t: print('main.c:3: error: bad'); sys.exit(1)\n"
+            "pathlib.Path('stamp.h').write_text(str(random.random()))\nb=bytearray(pathlib.Path(%r).read_bytes()); b[-5:]=t.encode().ljust(5)[:5]\npathlib.Path('game.cia').write_bytes(b)\n"
+            % (str(HERE), str(self.file("base.cia", int(self.TID, 16)))))
+        self.assertEqual(self.ask("/api/project", {"do": "add", "kind": "build", "folder": "nowhere", "cia": "x.cia"})[0], 409)
+        i = self.post("/api/project", do="add", kind="build", name="My game", folder=str(src), command=f'"{sys.executable}" make.py', cia="game.cia", elf=str(base.ELF))["id"]
+        time.sleep(1); self.assertEqual(self.project(i, "off")["text"], ""); self.post("/api/project", id=i, do="on"); time.sleep(1.5)
+        self.assertEqual(self.ran, [])                                          # turning it on sends nothing by itself
+        code.write_text("two"); self.project(i, "watching", text="installed and started"); self.assertEqual(self.ran, [self.TID])
+        c = self.until(lambda s: s["console"]["state"] == "game")["console"]; self.assertEqual((c["title"], c["name"]), (self.TID, 'Pretend "Game"'.replace('"', c["name"][8:9]) if c["name"] else c["name"]))
+        # the running game
+        a = self.post("/api/speed"); time.sleep(1); b = self.post("/api/speed"); self.assertGreater(b["frames"], a["frames"]); self.assertEqual(b["values"], {"speed": 2})
+        self.assertEqual(len(__import__("base64").b64decode(self.post("/api/picture", keep=False)["top"])[:8]), 8); self.assertFalse((BOX / "got/game pictures").exists())
+        self.post("/api/picture", keep=True); self.assertEqual(len(list((BOX / "got/game pictures").iterdir())), 2); self.post("/api/log", live=True)
+        # a broken save leaves the running game alone, and the next good one replaces it
+        code.write_text("bad"); p = self.project(i, "failed"); self.assertIn("main.c:3: error: bad", p["tail"]); self.assertEqual(len(self.ran), 1)
+        code.write_text("three"); self.project(i, "watching", text="installed and started", seconds=60); self.assertEqual(self.ran, [self.TID] * 2)
+        end = time.time() + 20                                                  # its own stamp.h settles instead of building for ever
+        while time.time() < end and self.project(i, "watching", "building", "sending", "failed")["state"] != "watching": time.sleep(.2)
+        n = len(self.ran); time.sleep(5); self.assertEqual(len(self.ran), n)
+        # a game somebody is playing isn't closed for it
+        pp.SESSIONS.clear(); pp.close_game(); pp.run("install_cia", {"local_path": str(self.file("other.cia", GAME + 0xA00))}); pp.launch_title(f"{GAME + 0xA00:016x}"); pp.SESSIONS.clear(); self.assertTrue(pp.wait_for(pp.GAME, 10)); pp.finish_turn()
+        code.write_text("four"); self.assertIn("left alone", self.project(i, "failed", seconds=60)["text"]); self.assertEqual(self.ran[-1], f"{GAME + 0xA00:016x}")
+        # a crash is read with the very build that made it
+        self.post("/api/project", id=i, do="off"); pp.SESSIONS.clear(); pp.close_game(); pp.finish_turn(); self.assertEqual(self.post("/api/crashes")["crashes"], [])
+        elf = pp.Program(str(base.ELF)); pc = next(a + 0x400 for a, d in elf.parts)
+        self.crash(1, pc, elf.code(pc + 4 - 48, 48), self.TID); self.crash(2, pc, b"\1" * 48, self.TID)
+        bad, good = self.post("/api/crashes")["crashes"]; self.assertFalse(bad["known"]); self.assertTrue(good["known"]); self.assertIn("Stopped in", good["lines"][1]); self.assertEqual(good["title"], self.TID)
+        self.assertEqual(len(list((DEV / "sd/luma/dumps/arm11").iterdir())), 2)
+        self.post("/api/project", id=i, do="forget"); self.assertEqual(self.state()["projects"], []); self.assertTrue(code.exists())
+
+    def test_copying_only_what_changed(self):
+        src = BOX / "mod"; (src / "a/b").mkdir(parents=True); (src / "a/b/x.bin").write_text("x1"); (src / "y.bin").write_text("y1")
+        for to in ("", "/", "luma", "/luma/../boot"):
+            self.assertEqual(self.ask("/api/project", {"do": "add", "kind": "copy", "folder": str(src), "to": to})[0], 409)
+        i = self.post("/api/project", do="add", kind="copy", folder=str(src), to="/luma/titles/1/romfs")["id"]; self.post("/api/project", id=i, do="on"); time.sleep(1.2)
+        there = DEV / "sd/luma/titles/1/romfs"; (src / "a/b/x.bin").write_text("x2"); self.project(i, "watching", text="Copied 1 file")
+        self.assertEqual((there / "a/b/x.bin").read_text(), "x2"); self.assertFalse((there / "y.bin").exists())
+        (src / "a/b/x.bin").unlink(); self.project(i, "watching", text="keeps its copies"); self.assertTrue((there / "a/b/x.bin").exists())
+        self.post("/api/project", id=i, do="off"); (src / "y.bin").write_text("y2"); time.sleep(2); self.assertFalse((there / "y.bin").exists()); self.post("/api/project", id=i, do="forget")
+
+    def test_many_questions_at_once(self):
+        bad = []
+        def look():
+            for _ in range(25):
+                try: pp.call("GET", "/status")
+                except Exception as e: bad.append(str(e))
+        t = [threading.Thread(target=look) for _ in range(6)]
+        for x in t: x.start()
+        for x in t: x.join()
+        self.assertEqual(bad, [])
+
+    def test_choosing_games(self):
+        g = self.post("/api/games"); self.assertIn("loader", g)
+        self.assertEqual(self.ask("/api/allow", {"id": "nope", "on": True})[0], 409)
+
+
+for name in [n for n in dir(Office) if n.startswith("test_")]:
+    setattr(Bench, name, None)          # those have run already
 
 
 if __name__ == "__main__":

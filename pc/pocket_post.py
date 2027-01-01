@@ -127,10 +127,10 @@ def request(addr, method, path, params=None, pairing=None, body=None, size=0, si
         raise Problem("That path or text is too long for the 3DS.")
     head = f"{method} {target} HTTP/1.1\r\nHost: 3ds\r\nContent-Length: {size}\r\n"
     if pairing:
-        if addr not in SESSIONS:
+        session = SESSIONS.get(addr)
+        if not session:
             hi = request(addr, "GET", "/hello", timeout=5)
-            SESSIONS[addr], WHO[addr] = hi["session"], hi.get("app")
-        session = SESSIONS[addr]
+            SESSIONS[addr], WHO[addr] = session, _ = hi["session"], hi.get("app")
         count = max(time.time_ns() // 1000, pairing.get("_count", 0) + 1)
         pairing["_count"] = count
         msg = f"{method}\n{target}\n{count}\n{size}\n{session}".encode()
@@ -489,14 +489,13 @@ def call(method, path, params=None, app=POST, **kw):
     cfg = load()
     if "key" not in cfg:
         raise Problem("This PC isn't paired yet. Use pair_3ds with the six-digit code on the 3DS screen.")
-    until, addr = time.monotonic() + PATIENCE, None
+    until, addr, refused = time.monotonic() + PATIENCE, None, 0
     try:
         while True:
             last = cfg.get("address")
             if WHO.get(last, app) != app:
                 SESSIONS.pop(last, None)
             addr = last if last in SESSIONS else locate(cfg, app)
-            known = addr in SESSIONS
             try:
                 if not addr:
                     raise NoAnswer(NO_GAME if app == GAME else NOT_FOUND)
@@ -510,8 +509,12 @@ def call(method, path, params=None, app=POST, **kw):
                 time.sleep(1)
             except Problem as e:
                 SESSIONS.pop(addr, None)
-                if not (known and "recognise" in str(e)):       # refused before anything was read: the app was restarted
+                # Refused before anything was read: the app was restarted, or another program here asked
+                # at the same moment and its later number got there first. Either way a new number works.
+                refused += 1
+                if refused > 3 or "recognise" not in str(e):
                     raise
+                time.sleep(.02 * refused)
     except (OSError, ValueError) as e:
         raise Dropped(f"The connection to the 3DS dropped ({e}).")
     finally:
@@ -1601,6 +1604,8 @@ def compare(a, b):
 
 
 def speed_text(p):
+    if "measured" not in p:             # the screen plugin counts frames and nothing else
+        return f"{p['counted'] / p['seconds']:.1f} frames a second. This game only has the screen plugin, so that is all it can say."
     if not p["measured"]:
         return "No frames were measured." + (f" The last one was {p['since_frame_ms'] / 1000:.1f} s ago, so the game may be stuck." if p["frames"] else "")
     out = [f"{1000 / p['avg']:.1f} frames a second over {p['measured']} frames (typical {p['p50']} ms, 95% within {p['p95']} ms, worst {p['worst']} ms, {p['slow']} clearly slow)."]
@@ -1613,9 +1618,10 @@ def speed_text(p):
 
 
 def measure(seconds):
-    in_game("GET", "/perf", {"reset": "1"})
+    before, began = in_game("GET", "/perf", {"reset": "1"}), time.monotonic()
     time.sleep(max(1, min(int(seconds), 15)))
-    return in_game("GET", "/perf")
+    p = in_game("GET", "/perf")
+    return {**p, "counted": (p["frames"] - before["frames"]) & 0xFFFFFFFF, "seconds": time.monotonic() - began}
 
 
 def wait_for(app, seconds):

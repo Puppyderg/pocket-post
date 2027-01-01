@@ -3,7 +3,7 @@
   pocketpost                                open the window
   pocketpost send game.cia                  install it, over an older version if there is one
   pocketpost send game.cia --start          then start it
-  pocketpost send game.cia --start --close  first close a test build that is still running (anything unsaved in it is lost)
+  pocketpost send game.cia --start --close  first close this same game if a test build of it is running (anything unsaved is lost)
   pocketpost status | queue | pause | resume | stop
 
 send waits in the same line as Claude's chats. More options: --keep (don't replace an installed version), --wait MINUTES
@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pocket_post as pp  # noqa: E402
+import bench  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 OFFICE = Path(os.environ.get("POCKETPOST_OFFICE", pp.CONFIG.with_name(".pocketpost-office")))
@@ -149,7 +150,8 @@ def send(a):
     try:
         p = pp.local_file(a.file)
         with open(p, "rb") as f:
-            if not pp.cia_info(f.read(1 << 16)):
+            info = pp.cia_info(f.read(1 << 16))
+            if not info:
                 raise pp.Problem(f"{p.name} isn't a CIA, so there is nothing to install.")
         if not (had and had["since"]):
             def say(n, place, who):
@@ -158,7 +160,11 @@ def send(a):
             n = stand_in_line(f"{'install and start' if a.start else 'install'} {p.name}"[:120], pp.guess({"local_path": str(p)}) + a.start, a.wait, say)
             job.say(turn=n)
         job.say(state="sending", text="")
-        if a.close and pp.is_pocketpost(pp.load().get("address", "127.0.0.1"), pp.GAME):
+        addr = pp.load().get("address", "127.0.0.1")
+        if a.close and pp.is_pocketpost(addr, pp.GAME):
+            game = bench.running(addr)
+            if game["title"] != info[0]:        # it may be a game someone is playing
+                raise pp.Problem(f"{game['name'] or 'Another game'} is running on the 3DS, and it isn't this one, so it was left alone. Close it, then send again.")
             print(pp.run("close_game", {}), flush=True)
         if not a.job:
             print(f"Sending {p.name} ({pp.human(p.stat().st_size)})", flush=True)
@@ -213,13 +219,16 @@ def resume(a):
 class Desk:
     def __init__(self):
         self.key, self.seen, self.console = secrets.token_urlsafe(24), time.time(), {"state": "looking"}
-        self.wake, self.picking = threading.Event(), threading.Lock()
+        self.wake, self.picking, self.jobs = threading.Event(), threading.Lock(), jobs
+        self.bench = bench.Bench(OFFICE / "desk", self)
 
     def watch(self):
         """What the 3DS is doing, asked only while somebody is looking."""
         while True:
             if time.time() - self.seen < 90:
-                self.console = self.ask()
+                before, self.console = self.console["state"], self.ask()
+                if self.console["state"] == "here" and before != "here" and not self.console.get("transfer"):
+                    self.bench.came_back()
             self.wake.wait(2 if self.console["state"] == "here" else 4)
             self.wake.clear()
 
@@ -232,7 +241,7 @@ class Desk:
             if at:
                 return {"state": "here", **pp.call("GET", "/status")}
             if "key" in cfg and cfg.get("address") and pp.is_pocketpost(cfg["address"], pp.GAME):
-                return {"state": "game"}
+                return {"state": "game", **bench.running(cfg["address"])}
             return {"state": "away", "paired": "key" in cfg}
         except pp.Problem as e:
             return {"state": "unpaired"} if "recognise" in str(e) else {"state": "away", "paired": True}
@@ -245,6 +254,7 @@ class Desk:
             turns = [{"n": e["n"], "name": e["name"], "task": e["task"], "minutes": e["minutes"], "has": bool(e["since"]), "busy": e["busy"],
                       "left": max(0, round(((e["busy"] and e.get("ready") or e["until"]) - now) / 60)) if e["since"] else 0} for e in q["turns"]]
         return {"console": self.console, "turns": turns, "jobs": [{k: v for k, v in j.items() if k != "file"} for j in jobs()],
+                "projects": [p.shown() for p in list(self.bench.projects.values())], "crash": self.bench.crash_new,
                 "command": str(HERE.parent / "pocketpost.bat"), "version": pp.VERSION}
 
     # ---- what the buttons do
@@ -255,13 +265,25 @@ class Desk:
         self.go(i)
         return i
 
+    def send_build(self, project, name, cia):
+        """A watched project's newest build. It goes over the last one, and only that same game is closed for it."""
+        for j in jobs():
+            if j.get("project") == project and j["state"] not in ACTIVE:
+                self.clear(j["id"])
+        i = secrets.token_hex(6)
+        write_job(i, {"id": i, "file": str(cia), "name": f"{name} ({cia.name})", "size": os.path.getsize(cia), "start": True, "copy": False, "project": project,
+                      "state": "waiting", "text": "", "turn": 0, "made": time.time(), "at": time.time()})
+        self.go(i, True)
+        return i
+
     def go(self, i, replace=False):
         j = read_job(i)
         if j["state"] in ACTIVE and time.time() - j["at"] < STALE and j["turn"]:
             raise pp.Problem("That one is already on its way.")
         j.update(state="waiting", text="", turn=0, at=time.time())
         write_job(i, j)
-        self.spawn("send", j["file"], "--job", i, "--name", "Pocket Post Office", "--wait", "720", *(["--start"] if j["start"] else []), *([] if replace else ["--keep"]))
+        replace = replace or "project" in j
+        self.spawn("send", j["file"], "--job", i, "--name", "Pocket Post Office", "--wait", "720", *(["--close"] if "project" in j else []), *(["--start"] if j["start"] else []), *([] if replace else ["--keep"]))
 
     def spawn(self, *args):
         env = {k: v for k, v in os.environ.items() if k != "POCKETPOST_CHAT"}
@@ -292,14 +314,21 @@ class Desk:
         self.wake.set()
 
     def pick(self, start):
-        """Windows' own file chooser, so big files needn't be copied first."""
+        return [self.add(Path(p), start) for p in self.choose("cias")]
+
+    def choose(self, what):
+        """Windows' own chooser, so big files needn't be copied first."""
+        ask = {"cias": "list(f.askopenfilenames(parent=r, title='Choose games to send', filetypes=[('3DS installers', '*.cia')]))",
+               "cia": "[f.askopenfilename(parent=r, title='Choose the .cia the build makes', filetypes=[('3DS installers', '*.cia')])]",
+               "elf": "[f.askopenfilename(parent=r, title='Choose the .elf from the build', filetypes=[('Programs with names', '*.elf')])]",
+               "folder": "[f.askdirectory(parent=r, title='Choose the folder to watch')]"}[what]
         if not self.picking.acquire(blocking=False):
             raise pp.Problem("The file chooser is already open. It may be behind this window.")
         try:
             code = ("import tkinter as t, json; from tkinter import filedialog as f; r = t.Tk(); r.withdraw(); r.attributes('-topmost', True);"
-                    "print(json.dumps(f.askopenfilenames(parent=r, title='Choose games to send', filetypes=[('3DS installers', '*.cia')])))")
+                    f"print(json.dumps({ask}))")
             out = subprocess.run([sys.executable.replace("pythonw", "python"), "-c", code], capture_output=True, text=True, encoding="ascii", **HIDDEN).stdout
-            return [self.add(Path(p), start) for p in json.loads(out or "[]")]
+            return [os.path.normpath(p) for p in json.loads(out or "[]") if p]
         finally:
             self.picking.release()
 
@@ -317,7 +346,7 @@ class Web(BaseHTTPRequestHandler):
             data = json.dumps(data).encode()
         self.send_response(status)
         for k, v in (("Content-Type", kind), ("Content-Length", str(len(data))), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"), ("X-Frame-Options", "DENY"),
-                     ("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'")):
+                     ("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'")):
             self.send_header(k, v)
         if not keep:
             self.close_connection = True
@@ -371,6 +400,31 @@ class Web(BaseHTTPRequestHandler):
             pp.change_queue(int(d["n"]), d["to"])
         elif path == "/api/job":
             desk.clear(d["id"]) if d["do"] == "clear" else desk.go(d["id"], d["do"] == "replace")
+        elif path == "/api/choose":
+            return {"path": (desk.choose(d["what"]) or [""])[0]}
+        elif path == "/api/project":
+            return desk.bench.add(d) if d.get("do") == "add" else desk.bench.change(d["id"], d["do"])
+        elif path == "/api/crashes":
+            return desk.bench.crashes()
+        elif path == "/api/program":
+            p = desk.choose("elf")
+            if p:
+                desk.bench.choose_program(p[0])
+            return desk.bench.crashes()
+        elif path == "/api/speed":
+            return desk.bench.speed()
+        elif path == "/api/log":
+            return desk.bench.log(bool(d.get("live")))
+        elif path == "/api/picture":
+            return desk.bench.picture(bool(d.get("keep")))
+        elif path == "/api/games":
+            return desk.bench.games()
+        elif path == "/api/allow":
+            return desk.bench.allow(d["id"], d["on"])
+        elif path == "/api/pictures-folder":
+            where = pp.DOWNLOADS / "game pictures"
+            where.mkdir(parents=True, exist_ok=True)
+            os.startfile(where) if os.name == "nt" else subprocess.Popen(["xdg-open", str(where)])
         elif path == "/api/pair":
             if not re.fullmatch(r"\s*\d{3}\s?\d{3}\s*", str(d["code"])):
                 raise pp.Problem("The code is the six digits on the 3DS's bottom screen.")
@@ -472,6 +526,8 @@ def window(a):
     except KeyboardInterrupt:
         return 0
     finally:
+        for p in list(desk.bench.projects.values()):
+            p.end()
         OPEN.unlink(missing_ok=True)
 
 

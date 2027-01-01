@@ -65,13 +65,20 @@ Pocket Post never asks for your Claude login or an API key.
 
 Open `Pocket Post Office.bat` for a window: drop `.cia` files on it, and pause, reorder or stop what is in line. It uses Microsoft Edge to draw the window, and only your PC can reach it.
 
+Its other tabs are for making games:
+
+- **Projects**: give it your source folder, your build command and the `.cia` it makes, then turn it on. Each time you save, it builds and starts the new build on the 3DS. A failed build shows its errors and sends nothing. It closes the last build of that same game first, so anything unsaved in it is lost, but never a different game. It can also copy changed files to a folder on the SD card, for mods. It never deletes there.
+- **Crashes**: the newest reports from Luma. For projects with an `.elf`, they show the function and line. That needs devkitPro and a build made with `-g`.
+- **Log and speed**: the running game's log, frames a second, and processor and graphics time, live. Needs the [helper library](library/) in the game. With only the screen plugin you get frames a second.
+- **Pictures**: what both screens show, and which games may be seen and played from the PC.
+
 To send a build from a script or an editor:
 
 ```
 pocketpost send game.cia --start
 ```
 
-It waits its turn, installs over the older version and starts it. Add `--close` to close a test build that is still running first (anything unsaved in it is lost), or `--keep` to leave an installed version alone. It answers 0 when done, 1 when something went wrong, 2 for a mistyped command and 3 when `--keep` found it already installed. Use the full path to `pocketpost.bat` if it isn't on your PATH.
+It waits its turn, installs over the older version and starts it. Add `--close` to close this same game first if a test build of it is still running (anything unsaved in it is lost), or `--keep` to leave an installed version alone. It answers 0 when done, 1 when something went wrong, 2 for a mistyped command and 3 when `--keep` found it already installed. Use the full path to `pocketpost.bat` if it isn't on your PATH.
 
 For everything else:
 

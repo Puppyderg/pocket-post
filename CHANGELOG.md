@@ -13,6 +13,11 @@ Newest first. Every version so far is a beta, tested on one New 3DS.
 - **Pocket Post Office** is a small window for Windows. Drop `.cia` files on it, or choose them, and the red panda delivers them one after another. It shows who is using the 3DS and who is waiting, Claude's chats included, and you can pause, carry on, stop, move a job up or take one out.
 - **`pocketpost send game.cia --start`** installs a build and starts it, from any build script or editor. It waits in the same line as everyone else, and its exit code says how it went.
 - Installs keep going if you close the window.
+- **Save, build, play.** Point a project at your source folder and build command. Each save builds it and starts the new build on your 3DS. It closes the last build of that game for this, never a different one.
+- **Or copy only what you changed** to a folder on the SD card, for mods.
+- **Crashes with code lines, a live log, speed graphs and pictures** each have a tab.
+- Two programs asking the 3DS something at the same moment no longer makes one of them look unpaired.
+- Measuring speed works in games that only have the screen plugin. It shows frames a second.
 
 ## 0.6.1 (not released yet)
 
