@@ -303,12 +303,12 @@ def wait_turn(task, minutes, seconds, asked=False):
 def about(first):
     if not first["since"]:
         return f"{first['name']} is next, for: {first['task']}"
-    left = round((first["until"] - time.time()) / 60)
+    left = round(((first["busy"] and first.get("ready") or first["until"]) - time.time()) / 60)
     return f"{first['name']} has the 3DS, for: {first['busy'] or first['task']}" + (f" (about {left} more minute{'s' * (left != 1)})" if left > 0 else " (should be done soon)")
 
 
 @contextlib.contextmanager
-def my_turn(name, looking):
+def my_turn(name, looking, minutes=2):
     """Around every tool: wait if need be, hold the turn while it runs, and let go unless it was reserved."""
     if looking:
         end = time.monotonic() + LOOK_WAIT
@@ -323,7 +323,7 @@ def my_turn(name, looking):
             time.sleep(.3)
         yield
         return
-    have, place, first = wait_turn(name.replace("_", " "), 2, LOOK_WAIT)
+    have, place, first = wait_turn(name.replace("_", " "), minutes, LOOK_WAIT)
     if not have:
         raise Problem(f"Nothing was done yet: it isn't this chat's turn. {about(first)}. This chat is number {place} in line and keeps its place: "
                       "call this again, or use take_turn to wait longer. Don't work around the queue.")
@@ -331,7 +331,7 @@ def my_turn(name, looking):
         e = mine(q)
         if not e or not e["since"]:
             raise Problem("Nothing was done: this chat just lost its turn. Try again.")
-        e.update(busy=name.replace("_", " "), beat=time.time())
+        e.update(busy=name.replace("_", " "), beat=time.time(), ready=time.time() + minutes * 60)
     try:
         yield
     finally:
@@ -341,6 +341,14 @@ def my_turn(name, looking):
                 e.update(busy="", used=time.time(), beat=time.time())
                 if not e["asked"]:
                     q["turns"].remove(e)
+
+
+def guess(args):
+    """Minutes a command should take: sending a file runs at about 1 MB a second."""
+    try:
+        return 1 + round(os.path.getsize(local_file(args["local_path"])) / 60e6)
+    except (KeyError, OSError, Problem):
+        return 2
 
 
 def queue_text(q):
@@ -1868,7 +1876,7 @@ def run(name, args):
             raise Problem(f"{k} must be a list of texts.")
     if name in QUEUE_TOOLS:
         return t["fn"](**args)
-    with my_turn(name, name in QUICK_TOOLS or t["annotations"]["readOnlyHint"] and name not in BUSY_TOOLS):
+    with my_turn(name, name in QUICK_TOOLS or t["annotations"]["readOnlyHint"] and name not in BUSY_TOOLS, guess(args)):
         try:
             return t["fn"](**args)
         except NoAnswer as e:

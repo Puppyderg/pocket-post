@@ -8,7 +8,7 @@ A red panda post office for your 3DS. It lets [Claude](https://claude.ai), or yo
 
 ![Claude walking around in Wanderisle, a homebrew game, on a real 3DS](art/release/see-and-play.gif)
 
-*New in 0.4.0: Claude looking around in Wanderisle, a homebrew game, on a real New 3DS.*
+*Claude looking around in Wanderisle, a homebrew game, on a real New 3DS.*
 
 ![Pairing, then installing a build](web-demo/demo.gif)
 

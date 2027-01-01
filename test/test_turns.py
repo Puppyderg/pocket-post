@@ -156,6 +156,14 @@ class Turns(unittest.TestCase):
         self.assertIn("It's this chat's turn", c.do("take_turn", chat="C", task="one picture", minutes=1)[0])
         self.assertTrue(b.do("change_queue", turn=99, to="last")[1])
 
+    def test_big_files_get_an_honest_estimate(self):
+        import pocket_post as pp
+        big = self.box / "big.cia"
+        with open(big, "wb") as f:
+            f.truncate(520_000_000)
+        self.assertEqual(pp.guess({"local_path": str(big)}), 10)
+        self.assertEqual(pp.guess({"title": "x"}), 2)
+
     def test_damaged_file_starts_over(self):
         (self.box / ".pocketpost-queue.json").write_text("{oops")
         self.assertEqual(self.chat().do("change", who="a"), ("changed", False))
