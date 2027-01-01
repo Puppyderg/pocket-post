@@ -43,9 +43,20 @@ class Problem(Exception):
 
 # ------------------------------------------------------------------ talking to the console
 
+def patiently(do):
+    """Windows refuses for a moment while another chat has the same file open."""
+    for i in range(40):
+        try:
+            return do()
+        except PermissionError:
+            if i == 39:
+                raise
+            time.sleep(.025)
+
+
 def load():
     try:
-        return json.loads(CONFIG.read_text("utf-8"))
+        return json.loads(patiently(lambda: CONFIG.read_text("utf-8")))
     except FileNotFoundError:
         return {}
     except ValueError:
@@ -53,11 +64,11 @@ def load():
 
 
 def store(cfg):
-    tmp = CONFIG.with_suffix(".tmp")
+    tmp = CONFIG.with_suffix(f".{os.getpid()}.tmp")         # each chat its own, or they would write into each other's
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(cfg, f)
-    os.replace(tmp, CONFIG)
+    patiently(lambda: os.replace(tmp, CONFIG))
 
 
 class Reply:
@@ -222,14 +233,7 @@ def queue():
             if new != old:
                 tmp = QUEUE.with_suffix(".tmp")
                 tmp.write_text(new, "utf-8")
-                for i in range(20):             # Windows refuses for a moment while something else reads it
-                    try:
-                        os.replace(tmp, QUEUE)
-                        break
-                    except PermissionError:
-                        if i == 19:
-                            raise
-                        time.sleep(.05)
+                patiently(lambda: os.replace(tmp, QUEUE))
         finally:
             if os.name == "nt":
                 lock.seek(0)

@@ -164,6 +164,13 @@ class Turns(unittest.TestCase):
         self.assertEqual(pp.guess({"local_path": str(big)}), 10)
         self.assertEqual(pp.guess({"title": "x"}), 2)
 
+    def test_chats_saving_the_pairing_at_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(os.environ, POCKETPOST_CONFIG=str(Path(d) / "pair.json"))
+            code = f"import sys; sys.path.insert(0, {str(HERE.parent.parent / 'pc')!r}); import pocket_post as pp\nfor i in range(150): pp.store({{'n': i}}); assert 'n' in pp.load()"
+            for p in [subprocess.Popen([sys.executable, "-c", code], env=env, stderr=subprocess.PIPE, text=True) for _ in range(4)]:
+                self.assertEqual(p.communicate(timeout=40)[1], "")
+
     def test_damaged_file_starts_over(self):
         (self.box / ".pocketpost-queue.json").write_text("{oops")
         self.assertEqual(self.chat().do("change", who="a"), ("changed", False))

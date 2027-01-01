@@ -2,7 +2,7 @@
 
 Newest first. Every version so far is a beta, tested on one New 3DS.
 
-## 0.5.0 (not released yet)
+## 0.5.0
 
 **Taking turns.** Several Claude chats can share one 3DS without getting in each other's way.
 
