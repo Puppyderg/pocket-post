@@ -43,7 +43,8 @@ int pl_title_count(void)
     for (struct dirent *e; (e = readdir(d)) && s_n < 64; ) if (e->d_name[0] != '.') s_ids[s_n++] = strtoull(e->d_name, NULL, 16);
     closedir(d); return s_n;
 }
-bool pl_title(int i, Title *t) { memset(t, 0, sizeof *t); t->id = s_ids[i]; t->size = 5000000; t->version = 1040; strcpy(t->name, "Caf\xC3\xA9 \"Test\""); strcpy(t->publisher, "Someone"); strcpy(t->code, "CTR-P-TEST"); return true; }
+bool pl_title_brief(int i, Title *t) { memset(t, 0, sizeof *t); t->id = s_ids[i]; t->size = 5000000; t->version = flag("newer-titles") ? 1056 : 1040; return true; }
+bool pl_title(int i, Title *t) { pl_title_brief(i, t); strcpy(t->name, flag("new-names") ? "Renamed" : "Caf\xC3\xA9 \"Test\""); strcpy(t->publisher, "Someone"); strcpy(t->code, "CTR-P-TEST"); return true; }
 bool pl_title_installed(uint64_t id) { char n[40]; snprintf(n, sizeof n, "titles/%016llx", (unsigned long long)id); return flag(n); }
 
 typedef struct { void (*run)(void *); void *arg; } Job;

@@ -64,13 +64,19 @@ static void utf8(char *out, size_t n, const u16 *in, size_t units)
     for (char *c = out; *c; c++) if (*c == '\n' || *c == '\r') *c = ' ';
 }
 
+static void read_brief(FS_MediaType media, uint64_t id, Title *t)
+{
+    AM_TitleInfo info;
+    memset(t, 0, sizeof *t); t->id = id;
+    if (R_SUCCEEDED(AM_GetTitleInfo(media, 1, &t->id, &info))) { t->size = info.size; t->version = info.version; }
+}
+
 static bool read_title(FS_MediaType media, uint64_t id, Title *t)
 {
     static struct { u32 magic, version; struct { u16 brief[0x40], full[0x80], publisher[0x40]; } lang[16]; u8 rest[0x36C0 - 0x2008]; } smdh;     // read whole: the console checks its hash
     _Static_assert(sizeof smdh == 0x36C0, "icon size");
-    AM_TitleInfo info; Handle f; u32 got = 0;
-    memset(t, 0, sizeof *t); t->id = id;
-    if (R_SUCCEEDED(AM_GetTitleInfo(media, 1, &t->id, &info))) { t->size = info.size; t->version = info.version; }
+    Handle f; u32 got = 0;
+    read_brief(media, id, t);
     AM_GetTitleProductCode(media, t->id, t->code); t->code[16] = 0;
     u32 where[4] = { (u32)t->id, (u32)(t->id >> 32), media, 0 };
     static const u32 icon[5] = { 0, 0, 2, 0x6E6F6369, 0 };     // the "icon" part of the title
@@ -90,6 +96,7 @@ static bool read_title(FS_MediaType media, uint64_t id, Title *t)
     return true;
 }
 
+bool pl_title_brief(int i, Title *t) { if (i < 0 || (u32)i >= s_count) return false; read_brief(MEDIATYPE_SD, s_ids[i], t); return true; }
 bool pl_title(int i, Title *t) { return i >= 0 && (u32)i < s_count && read_title(MEDIATYPE_SD, s_ids[i], t); }
 
 const uint8_t *pl_plugin(size_t *n) { *n = plugin_bin_size; return plugin_bin; }

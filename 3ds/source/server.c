@@ -713,13 +713,64 @@ bool title_allowed(uint64_t id)
     return high == 0x00040000 || high == 0x00040002 || high == 0x0004000E || high == 0x0004008C;
 }
 
+// Reading a title's name means opening its icon, which takes about a sixth of a second. So names are kept, also between
+// starts, and read again only when a title's size or version changes or it is installed from here.
+#define MOST_NAMES 1000
+static Title *s_names; static int s_nnames; static bool s_names_read, s_names_new;
+typedef struct { char magic[8]; uint32_t each, n; } NamesHead;
+
+static void names_path(char *p, size_t n) { snprintf(p, n, "%s" APP_DIR "/names.bin", pl_root()); }
+
+static void names_load(void)
+{
+    if (s_names_read) return;
+    s_names_read = true;
+    if (!(s_names = calloc(MOST_NAMES, sizeof *s_names))) return;
+    char p[PATH_MAX_]; names_path(p, sizeof p); NamesHead h; struct stat st;
+    FILE *f = fopen(p, "rb"); if (!f) return;
+    if (fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, "PPNAMES1", 8) && h.each == sizeof(Title) && h.n <= MOST_NAMES && !stat(p, &st)
+        && (uint64_t)st.st_size == sizeof h + (uint64_t)h.n * sizeof(Title) && fread(s_names, sizeof(Title), h.n, f) == h.n) s_nnames = h.n;
+    fclose(f);
+    for (int i = 0; i < s_nnames; i++) { Title *t = &s_names[i]; t->name[sizeof t->name - 1] = t->publisher[sizeof t->publisher - 1] = t->code[sizeof t->code - 1] = 0; }
+}
+
+static void names_save(void)
+{
+    if (!s_names_new || !s_names) return;
+    char p[PATH_MAX_]; names_path(p, sizeof p); NamesHead h = { "", sizeof(Title), s_nnames }; memcpy(h.magic, "PPNAMES1", 8);
+    FILE *f = fopen(p, "wb"); if (!f) return;
+    bool ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(s_names, sizeof(Title), s_nnames, f) == (size_t)s_nnames;
+    if (fclose(f) || !ok) remove(p); else s_names_new = false;
+}
+
+static void names_forget(uint64_t id)
+{
+    names_load();
+    for (int i = 0; i < s_nnames; i++) if (s_names[i].id == id) { s_names[i--] = s_names[--s_nnames]; s_names_new = true; }
+    names_save();
+}
+
+static bool title_at(int i, Title *t)
+{
+    Title b;
+    names_load();
+    if (!pl_title_brief(i, &b)) return false;
+    for (int k = 0; k < s_nnames; k++) if (s_names[k].id == b.id) {
+        if (s_names[k].size == b.size && s_names[k].version == b.version) { *t = s_names[k]; return true; }
+        s_names[k] = s_names[--s_nnames]; break;
+    }
+    if (!pl_title(i, t)) return false;
+    if (s_names && !t->name_error) { if (s_nnames == MOST_NAMES) s_nnames = 0; s_names[s_nnames++] = *t; s_names_new = true; }
+    return true;
+}
+
 static void do_titles(Req *r)
 {
     int n = pl_title_count(), shown = 0; Title t;
     if (n < 0) { fail(r, 500, "The 3DS would not list its titles."); return; }
     Buf b = {0}; put(&b, "{\"titles\":[");
     for (int i = 0; i < n; i++) {
-        if (!pl_title(i, &t)) continue;
+        if (!title_at(i, &t)) continue;
         uint32_t high = t.id >> 32;
         put(&b, "%s{\"id\":\"%016llx\",\"kind\":\"%s\",\"name\":", shown++ ? "," : "", (unsigned long long)t.id,
             high == 0x00040000 ? "app" : high == 0x00040002 ? "demo" : high == 0x0004000E ? "update" : high == 0x0004008C ? "add-on" : "other");
@@ -727,6 +778,7 @@ static void do_titles(Req *r)
         put(&b, ",\"product_code\":"); put_str(&b, t.code); if (t.name_error) put(&b, ",\"name_error\":\"%08lX\"", (unsigned long)t.name_error);
         put(&b, ",\"version\":%u,\"size\":%llu}", t.version, (unsigned long long)t.size);
     }
+    names_save();
     put(&b, "],\"free\":%llu}", (unsigned long long)pl_free_space());
     reply_buf(r, &b);
 }
@@ -800,6 +852,7 @@ static void install(Req *r, Source *s, uint64_t total, const char *name)
         if (open) pl_install_cancel();
     }
     g.cancel = false; job_end(!why && !err);
+    names_forget(id);
     if (why || err) {
         const char *after = !gone ? "" : rel[0] ? " The old version is gone, but its save is backed up in " : " The old version is gone.";
         note("%.36s wasn't installed", name);
@@ -1097,6 +1150,7 @@ static void do_uninstall(Req *r)
     if (strcmp(flag, "1") && (high == 0x00040000 || high == 0x00040002)) s = backup(FROM_SD, id, rel, &t);
     bool stop = s == SAVE_ERROR || s == SAVE_RAW || s == SAVE_EMPTY; int32_t err = stop ? 0 : pl_uninstall(id);
     g.cancel = false; job_end(!stop && !err);
+    if (!stop && !err) names_forget(id);
     if (s == SAVE_EMPTY) { fail(r, 409, "Its save came back empty, so it was not uninstalled. If the game was never saved that's normal: ask again with skip_backup turned on."); return; }
     if (s == SAVE_RAW) { fail(r, 409, "Its save was copied to %s, but Pocket Post can't put Game Boy Advance saves back, so it was not uninstalled. Ask again with skip_backup turned on if that's fine.", rel); return; }
     if (s == SAVE_ERROR) { fail(r, 409, "Its save could not be backed up (%s), so it was not uninstalled. Ask again with skip_backup turned on to lose the save.", t.why ? t.why : "the 3DS would not open it"); return; }
@@ -1174,11 +1228,12 @@ static void games_load(void)
 {
     int n = pl_title_count(), k = 0; Title t;
     for (int i = 0; i < n && k < MAX_GAMES && !g.quit; i++) {
-        if (!pl_title(i, &t) || !plugin_fits(t.id)) continue;
+        if (!title_at(i, &t) || !plugin_fits(t.id)) continue;
         Game *a = &g.games[k++]; a->id = t.id; a->seen = plugin_state(t.id);
         if (t.name[0]) snprintf(a->name, sizeof a->name, "%.*s", (int)sizeof a->name - 1, t.name); else snprintf(a->name, sizeof a->name, "%016llx", (unsigned long long)t.id);
         size_t z = strlen(a->name); while (z && z == sizeof a->name - 1 && (a->name[z - 1] & 0x80)) a->name[--z] = 0;      // don't end inside a letter
     }
+    names_save();
     qsort(g.games, k, sizeof *g.games, by_name);
     pl_lock(); g.ngames = k; g.loader = pl_loader(); if (g.pick >= k) g.pick = 0; g.games_ready = true; pl_unlock();
 }

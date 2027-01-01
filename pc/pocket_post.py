@@ -28,7 +28,7 @@ import zlib
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 PORT = int(os.environ.get("POCKETPOST_PORT", 4950))
 CONFIG = Path(os.environ.get("POCKETPOST_CONFIG", Path.home() / ".pocketpost.json"))
 ROOT = Path(__file__).resolve().parent.parent

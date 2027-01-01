@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <time.h>
 
-#define APP_VERSION "0.8.0"
+#define APP_VERSION "0.9.0"
 #ifndef APP_PORT
 #define APP_PORT 4950
 #endif
@@ -105,7 +105,8 @@ typedef struct {
     uint32_t name_error;        // why the name is blank, 0 if it isn't
 } Title;
 int pl_title_count(void);                   // SD titles only; loads the list, <0 on error
-bool pl_title(int i, Title *out);
+bool pl_title_brief(int i, Title *out);      // its id, size and version only, which is quick
+bool pl_title(int i, Title *out);            // all of it, which means opening the title
 bool pl_title_installed(uint64_t id);
 
 // Install to the SD card. Every call returns 0 or a console error number.

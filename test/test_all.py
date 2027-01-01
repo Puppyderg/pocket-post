@@ -408,6 +408,15 @@ class T(unittest.TestCase):
         pp.tell_console(); time.sleep(.1); self.assertEqual((DEV / "queue.txt").read_text().split("\n"), ["Racing: installing", "Garden: back up, 5 min", ""])
         pp.QUEUE.unlink(); pp.QUEUE.write_text(json.dumps({"turns": [], "notes": [], "next": 3, "shown": "old"})); pp.tell_console(); time.sleep(.1); self.assertEqual((DEV / "queue.txt").read_text(), ""); pp.QUEUE.unlink()
 
+    def test_names_are_kept(self):
+        (DEV / "titles" / self.tid(40)).touch(); (DEV / "titles" / self.tid(41)).touch(); name = lambda n: next(t["name"] for t in pp.titles()[0] if t["id"] == self.tid(n)); kept = SD / "3ds/PocketPost/names.bin"
+        try:
+            was = name(40); self.assertTrue(kept.exists()); mark("new-names"); self.assertEqual(name(40), was)                 # remembered, so the title wasn't opened again
+            pp.install_cia(self.file("n.cia", cia(int(self.tid(40), 16))), True); self.assertEqual((name(40), name(41)), ("Renamed", was))       # an install from here is read again, and only that one
+            mark("newer-titles"); self.assertEqual(name(41), "Renamed"); self.no("protected", pp.delete_file, "/3ds/PocketPost/names.bin")
+        finally:
+            mark("new-names", False); mark("newer-titles", False)
+
     def test_saves(self):
         (DEV / "titles" / self.tid(4)).touch(); d = self.save(4, main="one"); (d / "sub").mkdir(); (d / "sub/x").write_text("deep")
         pp.backup_save(self.tid(4)); first = pp.list_save_backups(self.tid(4)).splitlines()[0]

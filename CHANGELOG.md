@@ -2,14 +2,28 @@
 
 Newest first. Every version so far is a beta, tested on one New 3DS.
 
-## Next (not released yet)
+## 0.9.0
 
-**Mods, saves and files, for players.** Three new tabs in Pocket Post Office. The 3DS app doesn't change.
+**Mods, saves and files.** Three new tabs in Pocket Post Office, made for playing rather than building.
 
-- **Drop a mod, flip a switch.** Folders and zips both work. Turning a mod off keeps its files on the SD card, and it never replaces files from another mod. If a download holds several versions, or doesn't say which game it's for, it asks.
+![Dropping a mod, choosing its game, and switching it on and off](art/release/mods-tour.gif)
+
+- **Drop a mod, flip a switch.** Folders and zips both work. Turning a mod off keeps its files on the SD card. It never replaces files from another mod, and tells you which two clash.
+- **It asks when it isn't sure.** Some downloads hold several versions, or don't say which game they're for. It shows what it found and lets you pick.
+- **Mod files you already had** can get a switch too.
+
+![A save waiting to be put back](art/release/saves-tab.png)
+
 - **Edit a save in your own editor.** It makes a fresh backup, opens a copy, and puts it back when you say so. Then it reads the save again to check it. If you played in between, it tells you first.
 - **Put back any older backup,** or back up every save with one button.
+- **Game Boy Advance saves** can be backed up, but not edited or put back.
+
+![The SD card as folders](art/release/files-tab.png)
+
 - **Browse the SD card.** Drop files in, copy them out, rename and delete. System areas are locked, and deleting always asks.
+- **Long game lists open much faster.** Pocket Post remembers each game's name instead of opening every game to read it. The first look after this update still takes a while.
+
+*The pictures use made-up games and mods.*
 
 ## 0.8.0
 

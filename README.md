@@ -124,6 +124,10 @@ In Git Bash, set `MSYS_NO_PATHCONV=1` first, or it rewrites paths that start wit
 | SD card | Copy it to the PC, then only what changed |
 | Extras | Game patches, battery and space, notes for the panda to deliver |
 
+![Dropping a mod, choosing its game, and switching it on and off](art/release/mods-tour.gif)
+
+*A made-up mod, in Pocket Post Office.*
+
 ![Every screen, as drawn by the test build](art/screens-preview.png)
 
 ### Several chats at once
