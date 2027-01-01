@@ -63,7 +63,17 @@ Pocket Post never asks for your Claude login or an API key.
 
 ### Without Claude
 
-Drag a `.cia` onto `Install on 3DS.bat`. For everything else:
+Open `Pocket Post Office.bat` for a window: drop `.cia` files on it, and pause, reorder or stop what is in line. It uses Microsoft Edge to draw the window, and only your PC can reach it.
+
+To send a build from a script or an editor:
+
+```
+pocketpost send game.cia --start
+```
+
+It waits its turn, installs over the older version and starts it. Add `--close` to close a test build that is still running first (anything unsaved in it is lost), or `--keep` to leave an installed version alone. It answers 0 when done, 1 when something went wrong, 2 for a mistyped command and 3 when `--keep` found it already installed. Use the full path to `pocketpost.bat` if it isn't on your PATH.
+
+For everything else:
 
 ```
 python pc\pocket_post.py help

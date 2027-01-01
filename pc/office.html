@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Pocket Post Office</title><link rel="icon" href="/art/parcel.png">
+<style>
+:root{--paper:#fff6e3;--ink:#35264f;--soft:#6d5c80;--teal:#23726e;--red:#b8352a;--gold:#f4c04e;--line:#e5d3ae}
+*{box-sizing:border-box;min-width:0}html,body{height:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.5 "Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column}
+h2{font-size:18px;margin:0 0 4px}p{margin:0}small{color:var(--soft);font-size:14px;display:block;overflow-wrap:anywhere}
+button,input{font:inherit;color:var(--ink)}button{min-height:40px;padding:6px 14px;border:2px solid var(--ink);border-radius:10px;background:#fff;cursor:pointer;font-weight:600}
+button:hover{background:#fdeecb}button.main{background:var(--teal);border-color:var(--teal);color:#fff}button.main:hover{background:#1b5b58}button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--gold);outline-offset:2px}[hidden]{display:none!important}
+.view{position:relative;height:200px;flex:none;background:#2b2146 url(/art/bg1.png) 50% 70%/800px 480px;image-rendering:pixelated;overflow:hidden}
+.view img{position:absolute;left:50%;bottom:0;width:128px;height:128px;margin-left:-64px;image-rendering:pixelated}
+.bubble{position:absolute;left:16px;top:16px;max-width:min(300px,45%);background:#fff;border-radius:12px;padding:8px 14px;font-weight:600}
+.facts{position:absolute;right:16px;top:16px;background:#2b2146e6;color:#fff;border-radius:10px;padding:6px 12px;font-size:14px;text-align:right;max-width:45%}
+.air{height:6px;flex:none;background:repeating-linear-gradient(90deg,var(--red) 0 22px,#fff 22px 44px)}
+main{flex:1;overflow-y:auto;padding:18px 20px;display:grid;gap:18px;align-content:start}
+.drop{border:2px dashed var(--teal);border-radius:14px;padding:16px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}.drop>div{flex:1 1 220px}.over .drop{background:#dff0e8;border-style:solid}
+label{display:flex;gap:8px;align-items:center;cursor:pointer}input[type=checkbox]{width:20px;height:20px;accent-color:var(--teal)}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid var(--line)}.row:last-child{border:0}.row>div:first-child{flex:1 1 260px}.row b{overflow-wrap:anywhere}
+.prog{height:12px;border-radius:9px;background:var(--line);overflow:hidden;margin:6px 0}.prog i{display:block;height:100%;background:var(--gold)}.held .prog i{background:#b9a98b}
+section h2+div:empty{display:none}#said{background:#fbdcd6;border-radius:10px;padding:10px 14px;display:flex;gap:10px;align-items:center}#said span{flex:1;overflow-wrap:anywhere}
+#pair{background:#fff;border-radius:14px;padding:16px}#pair form{display:flex;gap:10px;margin-top:10px;flex-wrap:wrap}#pair input{width:150px;font-size:20px;letter-spacing:3px;border:2px solid var(--line);border-radius:10px;padding:6px 10px}
+details{border-top:1px solid var(--line);padding-top:12px}summary{cursor:pointer;font-weight:600}code{display:block;background:#fff;border-radius:8px;padding:10px;margin:8px 0;font:14px/1.5 Consolas,monospace;white-space:nowrap;overflow-x:auto;user-select:all}
+</style></head><body>
+<div class="view"><img id="panda" alt=""><div class="bubble" id="bubble" role="status">Looking for your 3DS</div><div class="facts" id="facts" hidden></div></div><div class="air"></div>
+<main>
+<div id="said" role="alert" hidden><span></span><button>OK</button></div>
+<section id="pair" hidden><h2>Pair this PC with your 3DS</h2><p>Type the six digits from the bottom screen of Pocket Post, then press A on the 3DS.</p>
+<form><input inputmode="numeric" autocomplete="off" maxlength="7" aria-label="Six-digit code" required><button class="main">Pair</button></form></section>
+<section class="drop"><div><h2>Drop games here</h2><small>.cia files. They go to your 3DS one after another.</small></div><label><input type="checkbox" id="start"> Start it afterwards</label><button class="main" id="pick">Choose files</button></section>
+<section id="askBox" hidden><h2>Needs you</h2><div id="ask"></div></section>
+<section><h2>In line</h2><div id="line"></div></section>
+<section id="doneBox" hidden><h2>Finished</h2><div id="done"></div></section>
+<details><summary>For build scripts</summary><p>Add this line to your build. It waits its turn, installs the build and starts it. If a test build is still running, it is closed first, and anything unsaved in it is lost.</p><code id="cmd"></code><button id="copy">Copy</button></details>
+</main>
+<script>
+const $=i=>document.getElementById(i),key=location.hash.slice(1),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const size=n=>n>=1e9?(n/1e9).toFixed(1)+' GB':n>=1e6?Math.round(n/1e6)+' MB':Math.max(1,Math.round(n/1e3))+' KB';
+let S=null,copying=0,cheer=0,known=null,speed=null,lost=0;
+function complain(t){$('said').hidden=false;$('said').firstElementChild.textContent=t}
+$('said').lastElementChild.onclick=()=>$('said').hidden=true;
+async function ask(path,body){const r=await fetch(path,body===undefined?{headers:{'X-Key':key}}:{method:'POST',headers:{'X-Key':key},body:body instanceof Blob?body:JSON.stringify(body)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}
+async function act(path,body,b){if(b)b.disabled=true;try{await ask(path,body);await look()}catch(e){complain(e.message=='Failed to fetch'?'This window lost its connection. Close it and open it again.':e.message)}if(b)b.disabled=false}
+// ---- the panda
+const last={idle:8,jog:8,tea:7,sleep:8,cheer:8},pics={};for(const k in last)pics[k]=Array.from({length:last[k]+1},(_,i)=>{const p=new Image;p.src=`/art/${k}_${i}.png`;return p});
+let mood='sleep',frame=0;const still=matchMedia('(prefers-reduced-motion: reduce)');
+setInterval(()=>{const m=pics[Date.now()<cheer?'cheer':mood];frame=still.matches?0:(frame+1)%m.length;$('panda').src=m[frame].src},130);
+// ---- drawing
+const html={};function put(id,h){if(html[id]!==h){html[id]=h;$(id).innerHTML=h}}
+function row(t,i,T,job){const sending=T&&i==0&&t.busy,p=sending?T.got/T.total*100:0,held=sending&&T.state!='running';
+ const title=job?job.name:t.task,who=job?(t.has?'':`From this window, about ${t.minutes} min`):`${t.name}${t.has?t.left?`, about ${t.left} more min`:'':`, about ${t.minutes} min`}`;
+ const say=T&&sending?(T.state=='paused'?`Paused at ${size(T.got)} of ${size(T.total)}`:T.state=='waiting'?`Picking up from ${size(T.got)} of ${size(T.total)}`:`${size(T.got)} of ${size(T.total)}${left(T)}`):t.busy&&!job?`Now: ${t.busy}`:'';
+ return `<div class="row ${held?'held':''}"><div><b>${esc(title)}</b>${sending?`<div class="prog"><i style="width:${p}%"></i></div>`:''}<small>${esc([say,who].filter(Boolean).join('. '))}</small></div>${
+ sending?`${T.state=='running'?'<button data-t="pause">Pause</button>':'<button class="main" data-t="go">Carry on</button>'}<button data-t="stop">Stop</button>`
+ :t.has||t.busy?'':`${i>1?`<button data-n="${t.n}" data-to="first">Move up to next</button>`:''}<button data-n="${t.n}" data-to="remove">Take out</button>`}</div>`}
+function left(T){if(!speed||speed.ticket!=T.ticket||speed.total!=T.total||T.got<speed.got)speed={ticket:T.ticket,total:T.total,got:T.got,at:Date.now()};const s=(Date.now()-speed.at)/1000,r=(T.got-speed.got)/s;if(s<6||!r)return'';const m=(T.total-T.got)/r/60;return m<1?', less than a minute left':`, about ${Math.ceil(m)} min left`}
+function draw(){const c=S.console,T=c.state=='here'&&c.transfer||null;if(T&&T.state!='running')speed=null;
+ const doing=T?(T.state=='running'?'jog':'tea'):c.state=='here'?'idle':c.state=='game'?'idle':'sleep';if(mood!=doing){mood=doing;frame=0}
+ $('bubble').textContent=copying?'Taking your parcel':T?(T.state=='running'?'Delivering!':T.state=='paused'?'Having some tea while it\'s paused':'Picking up where I left off'):
+  {looking:'Looking for your 3DS',here:'Ready when you are',unpaired:'Nice to meet you!',game:'A game is running on your 3DS',away:'Open Pocket Post on your 3DS'}[c.state];
+ $('facts').hidden=c.state!='here';if(c.state=='here')$('facts').textContent=`${size(c.free)} free${c.battery>=0?` · Battery ${c.battery}%`:''}`;
+ $('pair').hidden=c.state!='unpaired'&&!(c.state=='away'&&!c.paired);
+ const byTurn=new Map(S.jobs.filter(j=>j.turn).map(j=>[j.turn,j])),shown=new Set;
+ let h=S.turns.map((t,i)=>{const j=byTurn.get(t.n);if(j)shown.add(j.id);return row(t,i,T,j)}).join('');
+ if(T&&!(S.turns[0]&&S.turns[0].busy))h=row({n:0,task:T.name,name:'Nobody is sending this now',has:1,busy:'x',left:0},0,T)+h;
+ h+=S.jobs.filter(j=>(j.state=='waiting'||j.state=='sending')&&!shown.has(j.id)).map(j=>`<div class="row"><div><b>${esc(j.name)}</b><small>Getting ready</small></div></div>`).join('');
+ put('line',h||'<div class="row"><small>Nothing is waiting. Claude\'s jobs show up here too.</small></div>');
+ const D=S.jobs.filter(j=>j.state!='waiting'&&j.state!='sending').reverse(),over=j=>j.state=='done'||j.state=='gone';
+ for(const[id,L]of[['ask',D.filter(j=>!over(j))],['done',D.filter(over)]]){$(id+'Box').hidden=!L.length;put(id,L.map(j=>{const b=(d,t,m)=>`<button ${m?'class="main"':''} data-j="${j.id}" data-do="${d}">${t}</button>`;
+  return `<div class="row"><div><b>${esc(j.name)}</b><small>${esc(j.state=='exists'?'A version of this is already installed. Installing over it normally keeps its save.':j.state=='gone'?'Stopped. Nothing was installed.':j.text)}</small></div>${
+  j.state=='exists'?b('replace','Install over it',1):j.state=='held'?'<button class="main" data-t="go">Carry on</button>':j.state=='done'?'':b('again','Try again')}${b('clear',j.state=='exists'?'Leave it':'Clear')}</div>`}).join(''))}
+ const now=new Set(S.jobs.filter(j=>j.state=='done').map(j=>j.id));if(known&&[...now].some(i=>!known.has(i)))cheer=Date.now()+4000;known=now;
+ $('cmd').textContent=`"${S.command}" send "YourGame.cia" --start --close`}
+async function look(){try{S=await ask('/api/state');lost=0;draw()}catch(e){if(++lost==4)complain('This window lost its connection. Close it and open it again.')}}
+setInterval(look,1000);look();
+// ---- buttons
+document.querySelector('main').addEventListener('click',e=>{const b=e.target.closest('button'),d=b?.dataset;if(!d)return;if(d.t=='stop'&&!confirm('Stop this one? The part that has arrived is thrown away.'))return;if(d.t)act('/api/transfer',{do:d.t},b);else if(d.n)act('/api/turn',{n:+d.n,to:d.to},b);else if(d.j)act('/api/job',{id:d.j,do:d.do},b)});
+$('pick').onclick=e=>act('/api/pick',{start:$('start').checked},e.target);
+$('copy').onclick=async e=>{try{await navigator.clipboard.writeText($('cmd').textContent);e.target.textContent='Copied'}catch(x){getSelection().selectAllChildren($('cmd'));e.target.textContent='Selected, press Ctrl+C'}setTimeout(()=>e.target.textContent='Copy',2500)};
+document.querySelector('#pair form').onsubmit=e=>{e.preventDefault();const i=e.target.querySelector('input');act('/api/pair',{code:i.value},e.target.querySelector('button')).then(()=>i.value='')};
+// ---- dropping
+let over=0;addEventListener('dragenter',()=>{over++;document.body.classList.add('over')});addEventListener('dragleave',()=>{if(--over<=0){over=0;document.body.classList.remove('over')}});addEventListener('dragover',e=>e.preventDefault());
+addEventListener('drop',async e=>{e.preventDefault();over=0;document.body.classList.remove('over');for(const f of[...e.dataTransfer.files]){copying++;if(S)draw();await act(`/api/drop?start=${$('start').checked?1:0}&name=${encodeURIComponent(f.name)}`,f);copying--}});
+</script></body></html>
