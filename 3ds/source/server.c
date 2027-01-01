@@ -1482,13 +1482,13 @@ void server_run(void)
         if (g.want_forget) { s_npairs = 0; note(pairs_save() ? "Forgot every paired PC" : "Couldn't update the pairings"); g.want_forget = false; }
         if (g.newer && !told) { skip_load(); told = true; }
         if (g.want_skip) { skip_save(); g.want_skip = false; }
-        if (g.want_update) { get_update(); g.want_update = false; if (s_launch) { pl_lock(); g.launch = s_launch; pl_unlock(); s_launch = 0; } }
+        if (g.want_update) { get_update(); g.want_update = false; if (s_launch) { note("Starting it in a moment"); pl_lock(); g.launch = s_launch; pl_unlock(); s_launch = 0; } }
         if (!caller(&r, 300)) continue;
         g.cancel = false; s_ticket[0] = 0;
         if (read_request(&r)) answer(&r);
         s_ticket[0] = 0;
         if (r.fd >= 0) hang_up(r.fd);
-        if (s_launch) { pl_lock(); g.launch = s_launch; pl_unlock(); s_launch = 0; }
+        if (s_launch) { note("Starting it in a moment"); pl_lock(); g.launch = s_launch; pl_unlock(); s_launch = 0; }
     }
     if (s_tcp >= 0) closesock(s_tcp);
     if (s_udp >= 0) closesock(s_udp);

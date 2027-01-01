@@ -44,7 +44,9 @@ Invoke-Tool 'python' @('-I', "$here\make_banner.py", "$here\donor-banner.bin", "
 # The updater, a tiny app that travels inside this one
 (Get-Content "$here\app.rsf" -Raw).Replace(': PocketPost', ': PocketUpdate').Replace('CTR-P-PKPT', 'CTR-P-PKPU').Replace('0xF3C30', '0xF3C31') | Set-Content "$out\updater.rsf" -Encoding ascii
 Invoke-Tool $gcc ($arch + @('-O2', '-Wall', '-Wextra', '-D__3DS__', "-I$Dkp\libctru\include", '-specs=3dsx.specs', "$here\updater\main.c", "-L$Dkp\libctru\lib", '-lctru', '-lm', '-o', "$out\updater.elf"))
-Invoke-Tool "$Dkp\tools\bin\smdhtool.exe" @('--create', 'Pocket Post Updater', 'Removes itself when it is done', 'WillowToy', "$here\..\art\icon.png", "$out\updater.smdh")
+# Grey with an orange edge, so nobody takes it for Pocket Post on the HOME Menu
+Invoke-Tool 'magick' @("$here\..\art\icon.png", '-modulate', '100,0', '-shave', '3x3', '-bordercolor', '#f08c28', '-border', '3', "$out\updater-icon.png")
+Invoke-Tool "$Dkp\tools\bin\smdhtool.exe" @('--create', 'Pocket Post Updater', 'Removes itself when it is done', 'WillowToy', "$out\updater-icon.png", "$out\updater.smdh")
 Invoke-Tool $Makerom @('-f', 'cia', '-o', "$out\updater.cia", '-elf', "$out\updater.elf", '-rsf', "$out\updater.rsf", '-icon', "$out\updater.smdh", '-banner', "$out\banner.bin", '-target', 't', '-exefslogo')
 Push-Location $out
 try { & $env:ComSpec /c "`"$Dkp\tools\bin\bin2s.exe`" updater.cia > updater.s"; if ($LASTEXITCODE) { throw 'bin2s failed' } } finally { Pop-Location }

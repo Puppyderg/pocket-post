@@ -133,7 +133,12 @@ int32_t pl_install_write(uint64_t at, const void *d, uint32_t n)
     Result r = FSFILE_Write(s_cia, &wrote, at, d, n, 0);
     return R_FAILED(r) ? r : wrote == n ? 0 : -1;
 }
-int32_t pl_install_finish(void) { return AM_FinishCiaInstall(s_cia); }
+// The HOME Menu starts apps for us, and it can fail ("the SD card was removed") on one installed a moment ago.
+// So a start waits until the newest install is this old.
+#define SETTLE_MS 10000
+static uint64_t s_installed_at;
+int32_t pl_install_finish(void) { Result r = AM_FinishCiaInstall(s_cia); if (R_SUCCEEDED(r)) s_installed_at = pl_ms(); return r; }
+static bool settled(void) { return !s_installed_at || pl_ms() - s_installed_at >= SETTLE_MS; }
 void pl_install_cancel(void) { AM_CancelCIAInstall(s_cia); }
 
 int32_t pl_uninstall(uint64_t id)
@@ -397,7 +402,7 @@ int main(void)
 
     bool held = false;
     g.opened = pl_ms();
-    while (net && aptMainLoop() && !g.quit && !g.launch) {
+    while (net && aptMainLoop() && !g.quit && !(g.launch && settled())) {
         keys();
         bool busy = g.job != JOB_NONE;
         if (busy != held) { aptSetSleepAllowed(!busy); aptSetHomeAllowed(!busy); held = busy; }    // a lid close or HOME would break a transfer

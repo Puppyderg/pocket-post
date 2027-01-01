@@ -50,7 +50,12 @@ int main(void)
     Result r = amInit(); bool am = R_SUCCEEDED(r);
     while (aptMainLoop()) {
         if (am) r = update();
-        if (R_SUCCEEDED(r)) { remove(FILE_); aptSetChainloader(POST_ID, MEDIATYPE_SD); break; }
+        if (R_SUCCEEDED(r)) {
+            // The HOME Menu can fail to start an app installed a moment ago, so give it time to settle
+            remove(FILE_); consoleClear();
+            for (int left = 10 * 60; left > 0 && aptMainLoop(); left--) { printf("\x1b[4;4HUpdated! Starting Pocket Post in %2d...", (left + 59) / 60); gspWaitForVBlank(); }
+            aptSetChainloader(POST_ID, MEDIATYPE_SD); break;
+        }
         consoleClear(); aptSetHomeAllowed(true);
         printf("\x1b[4;4HThe update didn't work (error %08lX).\x1b[6;4HA      try again\x1b[7;4HSTART  close\n\n", (unsigned long)r);
         printf("   If Pocket Post is gone, install this with FBI:\n   /3ds/PocketPost/update.cia\n");
