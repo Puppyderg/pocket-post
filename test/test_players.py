@@ -105,10 +105,15 @@ class Players(office.Office):
         o = self.good("/api/mods")["others"]; self.assertEqual([x["title"] for x in o], [self.tid(0)]); self.good("/api/mod", {"id": self.tid(0), "do": "adopt"}); a = self.good("/api/mods")["mods"][0]["id"]
         self.switch(a, "off"); self.assertEqual(self.tree(ON), {}); self.switch(a, "on"); self.assertEqual(self.tree(ON), {t + "/romfs/b/mine.txt": b"m"}); self.switch(a, "remove")
 
+    def test_system_titles_are_left_alone(self):
+        s = "0004013000001602"; (ON / s / "romfs").mkdir(parents=True); (ON / s / "romfs/x").write_bytes(b"x")
+        self.assertNotIn(s, [o["title"] for o in self.good("/api/mods")["others"]]); self.bad("system title", "/api/mod", {"id": s, "do": "adopt"})
+        l = self.send({"M/romfs/a": b"1"}); self.bad("system title", "/api/mod-add", {"id": l["id"], "pick": 0, "title": s, "name": "x"}); self.assertEqual(self.tree(ON / s), {"romfs/x": b"x"}); shutil.rmtree(ON / s)
+
     def test_a_list_that_lies(self):
         f = SD / "3ds/PocketPost-mods/mods.json"; f.parent.mkdir(parents=True, exist_ok=True); was = f.read_bytes() if f.exists() else b"[]"
         one = {"id": "a" * 12, "title": self.tid(1), "name": "x", "files": ["romfs/a"], "size": 1, "state": "off"}
-        for k, v in ("id", "../../x"), ("title", "../luma"), ("files", ["../../../boot.firm"]), ("files", []), ("files", ["/x"]), ("state", "odd"), ("name", 5), ("size", "1"):
+        for k, v in ("id", "../../x"), ("title", "../luma"), ("title", "0004013000001602"), ("files", ["../../../boot.firm"]), ("files", []), ("files", ["/x"]), ("state", "odd"), ("name", 5), ("size", "1"):
             f.write_text(json.dumps([{**one, k: v}])); self.assertEqual(self.good("/api/mods")["mods"], [], (k, v))
         f.write_text("{nonsense"); self.bad("damaged", "/api/mods"); self.assertEqual(f.read_text(), "{nonsense"); f.write_bytes(was)
 

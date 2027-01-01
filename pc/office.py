@@ -519,6 +519,8 @@ class Desk:
         c = self.coming[i]
         pick = c["picks"][int(d["pick"])]
         players.wanted(players.files_in(c["src"]), pick)      # says now, not halfway, if something in it can't be used
+        if not re.fullmatch(players.GAMES, pp.title_id(d["title"])):
+            raise pp.Problem("That is a system title. Pocket Post never touches those.")
         name = str(d["name"]).strip()[:60] or "My mod"
         write_job(i, {"id": i, "file": "", "name": name, "size": pick["size"], "start": False, "copy": True, "state": "waiting", "text": "", "turn": 0, "made": time.time(), "at": time.time(),
                       "mod": {"id": i, "src": c["src"], "pick": pick, "title": pp.title_id(d["title"]), "name": name, "on": bool(d.get("on"))}})

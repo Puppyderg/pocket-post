@@ -16,6 +16,7 @@ from bench import HANDS
 STORE = "/3ds/PocketPost-mods"          # every mod's own files, while it is off. Luma never looks here
 PATCHES = "/luma/titles"                # where Luma looks, in a folder named after the game
 LUMA = {"code.bin", "code.ips", "code.bps", "exheader.bin", "locale.txt"}       # besides the romfs folder, all that Luma reads there
+GAMES = r"0004(0000|0002|000e|008c)[0-9a-f]{8}"        # games, demos, updates and add-ons. Files for system titles are never touched
 MOST_FILES, MOST_BYTES = 5000, 4_000_000_000
 REGIONS = {"E": "USA", "P": "Europe", "J": "Japan", "K": "Korea", "W": "China", "T": "Taiwan", "A": "all regions", "X": "Europe", "Y": "Europe", "Z": "Europe", "D": "Germany", "F": "France", "S": "Spain", "I": "Italy", "U": "Australia"}
 
@@ -175,7 +176,7 @@ def wanted(files, pick):
 def good_mod(m):
     """The list lives on the SD card, where anything could have changed it, so nothing in it is believed unseen."""
     try:
-        return bool(re.fullmatch(r"[0-9a-f]{12}", m["id"]) and re.fullmatch(r"[0-9a-f]{16}", m["title"]) and m["state"] in ("on", "off", "moving", "adding") and isinstance(m["name"], str)
+        return bool(re.fullmatch(r"[0-9a-f]{12}", m["id"]) and re.fullmatch(GAMES, m["title"]) and m["state"] in ("on", "off", "moving", "adding") and isinstance(m["name"], str)
                     and isinstance(m["size"], int) and 0 < len(m["files"]) <= MOST_FILES and all(all(good_name(p) for p in f.split("/")) for f in m["files"]))
     except (KeyError, TypeError, AttributeError):
         return False
@@ -288,8 +289,8 @@ def mods():
     with HANDS, look():
         have, found, folders = games(), read_list(), names(PATCHES) or {}
         on = {m["title"] for m in found if m["state"] in ("on", "moving")}
-        other = [n for n, (_, folder) in folders.items() if folder and re.fullmatch(r"[0-9a-f]{16}", n) and n not in on and names(f"{PATCHES}/{n}")]
-        called = lambda t: have[t]["name"] if t in have else "A game that isn't installed"
+        other = [n for n, (_, folder) in folders.items() if folder and re.fullmatch(GAMES, n) and n not in on and names(f"{PATCHES}/{n}")]
+        called = lambda t: have[t]["name"] if t in have else f"{have['00040000' + t[8:]]['name']}, its update" if "00040000" + t[8:] in have else "A game that isn't installed"
         return {"patching": patching(), "mods": sorted(({"id": m["id"], "name": m["name"], "game": called(m["title"]), "title": m["title"], "count": len(m["files"]), "size": m["size"], "state": m["state"]} for m in found),
                                                        key=lambda m: (m["game"].lower(), m["name"].lower())),
                 "others": [{"title": t, "game": called(t)} for t in other]}
@@ -331,6 +332,8 @@ def switch(i, do):
 def adopt(title):
     """Files someone else put there become a mod that can be switched."""
     title = pp.title_id(title)
+    if not re.fullmatch(GAMES, title):
+        raise pp.Problem("Those files belong to a system title, so they are left alone.")
     with HANDS, busy("look at a mod"):
         found = read_list()
         if any(m["title"] == title and m["state"] in ("on", "moving") for m in found):
