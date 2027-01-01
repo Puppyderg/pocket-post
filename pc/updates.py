@@ -152,6 +152,11 @@ def own_files(home=None):
     return ""
 
 
+def safe_part(p):
+    """One folder or file name that means the same thing everywhere, and stays where it is put."""
+    return bool(re.fullmatch(r"[\w .()+,-]*[\w()+,-]", p)) and p.lower() != ".git" and not p.startswith(" ") and not re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", p)
+
+
 def unpack(box, version, room):
     """Everything in the zip, after checking that it all stays inside."""
     new = Path(room) / version / "new"
@@ -162,7 +167,7 @@ def unpack(box, version, room):
             raise pp.Problem("That update is too big to be Pocket Post.")
         for i in names:
             parts = i.filename.split("/")
-            if any(not p or p in (".", "..") or p.lower() == ".git" or p != pp.safe_name(p) for p in parts):
+            if not all(safe_part(p) for p in parts):
                 raise pp.Problem("That update has a file name that isn't safe.")
             to = new.joinpath(*parts)
             to.parent.mkdir(parents=True, exist_ok=True)

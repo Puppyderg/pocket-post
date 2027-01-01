@@ -321,7 +321,7 @@ class Tools(Office):
     @classmethod
     def copy_of(cls, version):
         out, root = {}, HERE.parent
-        for p in [*(root / "pc").glob("*.*"), *(root / "art/raw").glob("*.png"), *root.glob("*.bat")]:
+        for p in [*(root / "pc").glob("*.*"), *(root / "art/raw").glob("*.png"), *root.glob("*.bat"), root / ".gitignore"]:
             out[p.relative_to(root).as_posix()] = p.read_bytes()
         def swap(name, a, b):
             assert out[name].count(a) == 1, (name, a); out[name] = out[name].replace(a, b)

@@ -164,10 +164,14 @@ class Computer(unittest.TestCase):
         h.release("9.9.9"); h.files["PocketPost-PC.zip"] = program("9.9.9", evil="x"); self.refused("bigger than|isn't the file")
         h.release("9.9.9"); del h.files["update.txt"]; self.refused("no signature")
         h.release("9.9.9", pc=program("9.9.7")); self.refused("isn't the version")
-        for n in "../out.py", "/abs.py", "pc/../../x", "C:/x.py", ".git/config", "pc/con:x", "a//b", "pc/.. /x":
+        for n in "../out.py", "/abs.py", "pc/../../x", "C:/x.py", ".git/config", "pc/con:x", "a//b", "pc/.. /x", "nul.txt", "a\\..\\x", "pc/...", ".GIT/x", "x.":
             h.release("9.9.9", pc=program("9.9.9", **{n: "x"})); self.refused("isn't safe")
         self.assertFalse((BOX / "out.py").exists())
         h.release("9.9.9"); (self.home / ".git").mkdir(); self.refused("Git folder")
+
+    def test_every_name_we_ship(self):
+        names = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True).stdout.split("\n") if (ROOT / ".git").exists() else [p.relative_to(ROOT).as_posix() for p in ROOT.rglob("*") if p.is_file()]
+        self.assertGreater(len(names), 100); self.assertEqual([n for n in names if n and not all(map(updates.safe_part, n.split("/")))], [])
 
     def test_breaks_halfway(self):
         self.hub.release("9.9.9"); real, n = os.replace, []
