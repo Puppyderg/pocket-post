@@ -186,6 +186,9 @@ class Project:
             if mark() == old:
                 self.say("watching", f"The build finished, but {cia.name} didn't change, so nothing was sent.")
                 return False
+        if self.d.get("azahar"):
+            self.say("watching", self.bench.desk.tools.azahar.run(cia))
+            return True
         was = self.after
         program = elf.read_bytes() if elf and elf.is_file() else None       # this very build's, before the next one replaces it
         self.say("sending", "In line for the 3DS")
@@ -260,7 +263,7 @@ class Bench:
         if kind == "copy" and (not out["to"].startswith("/") or not out["to"].strip("/") or ".." in out["to"].split("/")):
             raise pp.Problem("Say which folder on the SD card to copy to, like /luma/titles/0004000000000000/romfs.")
         i = secrets.token_hex(6)
-        self.projects[i] = Project(self, {**out, "id": i, "kind": kind, "name": (out["name"] or folder.name)[:60]})
+        self.projects[i] = Project(self, {**out, "id": i, "kind": kind, "azahar": kind == "build" and bool(d.get("azahar")), "name": (out["name"] or folder.name)[:60]})
         self.save()
         return {"id": i}
 

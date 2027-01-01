@@ -1,0 +1,61 @@
+"""Makes a signed release in dist/: PocketPost.cia, PocketPost-PC.zip and update.txt. It uploads nothing.
+usage: python release.py [folder for the files]
+Needs a clean Git folder, a fresh 3ds/build/PocketPost.cia, openssl, and the signing key in ~/.pocketpost-signing/key.pem.
+The key never goes in this folder or on GitHub. Without it, no installed copy will take another update, so keep a copy somewhere safe."""
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "pc"))
+import updates  # noqa: E402
+
+KEY = Path(os.environ.get("POCKETPOST_SIGNING_KEY", Path.home() / ".pocketpost-signing/key.pem"))
+
+
+def openssl(*a, data=None):
+    exe = shutil.which("openssl") or r"C:\Program Files\Git\usr\bin\openssl.exe"
+    return subprocess.run([exe, *a], input=data, capture_output=True, check=True).stdout
+
+
+def sign(data, key=KEY):
+    der = openssl("dgst", "-sha256", "-sign", str(key), data=data)
+    at, out = 2, b""                    # two numbers, each with its length in front
+    for _ in range(2):
+        n = der[at + 1]
+        out += int.from_bytes(der[at + 2:at + 2 + n], "big").to_bytes(32, "big")
+        at += 2 + n
+    return out.hex()
+
+
+def make_label(version, cia, pc, key=KEY):
+    body = f"Pocket Post update 1\nversion {version}\n" + "".join(f"{n} {hashlib.sha256(d).hexdigest()} {len(d)}\n" for n, d in (("cia", cia), ("pc", pc)))
+    return f"{body}signature {sign(body.encode('ascii'), key)}\n"
+
+
+def main(out):
+    git = lambda *a: subprocess.run(["git", *a], cwd=HERE, capture_output=True, check=True).stdout
+    if git("status", "--porcelain").strip():
+        raise SystemExit("Commit everything first, so the release is exactly what Git has.")
+    version = re.search(r'#define APP_VERSION "([\d.]+)"', (HERE / "3ds/source/app.h").read_text("utf-8"))[1]
+    if version != updates.pp.VERSION:
+        raise SystemExit(f"The 3DS says {version} and the PC says {updates.pp.VERSION}. They have to match.")
+    cia = (HERE / "3ds/build/PocketPost.cia").read_bytes()
+    if f'"version":"{version}"'.encode() not in cia:
+        raise SystemExit("3ds/build/PocketPost.cia is another version. Build it again.")
+    out.mkdir(parents=True, exist_ok=True)
+    pc = git("archive", "--format=zip", "HEAD")
+    label = make_label(version, cia, pc)
+    updates.read_label(label)           # with the key every copy has
+    for name, d in (("PocketPost.cia", cia), ("PocketPost-PC.zip", pc), ("update.txt", label.encode("ascii"))):
+        (out / name).write_bytes(d)
+        print(f"{len(d):>9}  {name}")
+    print(f"Signed {version}. The release's tag has to be v{version}.")
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "dist")

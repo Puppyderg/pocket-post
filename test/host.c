@@ -128,7 +128,7 @@ static void scene(const char *n)
         for (int i = 0; i < 8; i++) { g.games[i].id = i + 1; strcpy(g.games[i].name, names[i]); g.games[i].seen = i == 0 || i == 2 ? SEEN_ON : i == 3 ? SEEN_OTHER : SEEN_OFF; }
     }
     if (!strncmp(n, "start", 5)) g.opened = t - atoi(n + 5);
-    if (!strcmp(n, "update")) { g.update = ANS_OK; g.newer = true; g.update_at = t - 900; strcpy(g.newest, "0.8.0"); }
+    if (!strcmp(n, "update")) { g.update = ANS_OK; g.newer = true; g.update_at = t - 900; strcpy(g.newest, "0.9.0"); }
     if (!strcmp(n, "newest")) { g.update = ANS_OK; g.update_at = t - 900; strcpy(g.newest, APP_VERSION); }
     if (!strcmp(n, "more")) g.more = true;
     if (!strcmp(n, "race")) g.last_contact = t + 5;       // stamped just after the frame read the clock
@@ -183,6 +183,8 @@ static unsigned __stdcall presses(void *x)      // plays the person: answers pai
         if (strcmp(last, g.code)) { strcpy(last, g.code); snprintf(p, sizeof p, "%s/code.txt", s_dir); FILE *f = fopen(p, "w"); if (f) { fputs(last, f); fclose(f); } }
         if (g.ask == ASK_WAITING) g.ask = flag("say-no") ? ASK_NO : ASK_YES;
         if (flag("press-x") && g.can_pause && (g.pause || g.job_done > 0)) { snprintf(p, sizeof p, "%s/press-x", s_dir); remove(p); g.pause = !g.pause; }
+        if (flag("press-a") && ui_offer(pl_ms())) { snprintf(p, sizeof p, "%s/press-a", s_dir); remove(p); g.want_update = true; }
+        if (flag("press-skip") && ui_offer(pl_ms())) { snprintf(p, sizeof p, "%s/press-skip", s_dir); remove(p); g.want_skip = true; }
         if (flag("press-b") && g.job != JOB_NONE && g.job_done > 0) g.cancel = true;
         static uint64_t seen; if (g.queue_at != seen) { seen = g.queue_at; snprintf(p, sizeof p, "%s/queue.txt", s_dir); FILE *f = fopen(p, "w"); for (int i = 0; f && i < g.nqueue; i++) fprintf(f, "%s\n", g.queue[i]); if (f) fclose(f); }
         if (g.launch) { snprintf(p, sizeof p, "%s/launched.txt", s_dir); FILE *f = fopen(p, "w"); if (f) { fprintf(f, "%016llx", (unsigned long long)g.launch); fclose(f); } if (flag("swap")) { Sleep(150); g.quit = true; return 0; } g.launch = 0; }
@@ -201,6 +203,19 @@ int main(int c, char **v)
         static const char *const say[] = { "none", "ok", "more", "offline", "clock", "stranger", "busy", "odd", "broken" };
         Answer a = update_ask(v[2], v[3], v[4], roots, n, got); printf("%s %s\n", say[a], got); return 0;
     }
+    if (c > 7 && !strcmp(v[1], "get")) {        // get <version> <address> <port> <file of authorities> <public key in hex, or - for the real one> <where to put it>
+        static char pem[65536]; static uint8_t key[65]; WSADATA w; WSAStartup(MAKEWORD(2, 2), &w); Label l;
+        FILE *f = fopen(v[5], "rb"); if (!f) return 2; size_t n = fread(pem, 1, sizeof pem - 1, f) + 1; fclose(f);
+        for (int i = 0; i < 65 && strlen(v[6]) == 130; i++) { unsigned x; sscanf(v[6] + i * 2, "%2x", &x); key[i] = x; }
+        Github gh = { v[3], v[4], pem, n, strcmp(v[6], "-") ? key : GITHUB.key };
+        static const char *const say[] = { "none", "ok", "more", "offline", "clock", "stranger", "busy", "odd", "broken", "missing", "forged" };
+        Answer a = update_label(&gh, v[2], &l); printf("label %s\n", say[a]); if (a != ANS_OK) return 0;
+        a = update_file(&gh, &l, v[7]); printf("file %s %u\n", say[a], (unsigned)g.job_done); return 0;
+    }
+    if (c > 2 && !strcmp(v[1], "label")) {      // label <file>: is it signed with the real key?
+        static char d[4096]; Label l; FILE *f = fopen(v[2], "rb"); if (!f) return 2; fread(d, 1, sizeof d - 1, f); fclose(f);
+        puts(label_read(d, GITHUB.key, &l) ? l.version : "no"); return 0;
+    }
     if (c > 3 && !strcmp(v[1], "ui")) {
         s_clock = 5000000 + atoi(v[3]); scene(v[2]);
         puts("#top"); uint64_t t = s_clock; ui_top(t - 1700, 0); puts("#again"); ui_top(t, 0); puts("#bottom"); ui_bottom(t); return 0;
@@ -209,7 +224,15 @@ int main(int c, char **v)
     WSADATA w; WSAStartup(MAKEWORD(2, 2), &w);
     snprintf(s_dir, sizeof s_dir, "%s", v[2]); snprintf(s_root, sizeof s_root, "%s/sd", v[2]);
     _beginthreadex(NULL, 0, presses, NULL, 0, NULL);
-    if (flag("newer")) { g.update = ANS_OK; g.newer = true; strcpy(g.newest, "9.9.9"); }
+    if (flag("github")) {           // <address> <port> <file of authorities> <public key in hex>, for trying an update
+        static char pem[65536], at[40], port[8], path[300], hexes[140]; static uint8_t key[65]; static Github gh; extern const Github *update_from; char p[460];
+        snprintf(p, sizeof p, "%s/github", s_dir); FILE *f = fopen(p, "r"); if (!f || fscanf(f, "%39s %7s %299s %139s", at, port, path, hexes) != 4) return 2;
+        fclose(f); if (!(f = fopen(path, "rb"))) return 2;
+        gh = (Github){ at, port, pem, fread(pem, 1, sizeof pem - 1, f) + 1, key }; fclose(f);
+        for (int i = 0; i < 65; i++) { unsigned x; sscanf(hexes + i * 2, "%2x", &x); key[i] = x; }
+        update_from = &gh;
+    }
+    if (flag("newer")) { strcpy(g.newest, "9.9.9"); g.update = ANS_OK; g.newer = true; }
     if (flag("bad-clock")) g.update = ANS_CLOCK;
     server_run(); return 0;
 }

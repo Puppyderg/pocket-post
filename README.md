@@ -75,6 +75,7 @@ Its other tabs are for making games:
 - **Crashes**: the newest reports from Luma. For projects with an `.elf`, they show the function and line. That needs devkitPro and a build made with `-g`.
 - **Log and speed**: the running game's log, frames a second, and processor and graphics time, live. Needs the [helper library](library/) in the game. With only the screen plugin you get frames a second.
 - **Pictures**: what both screens show, and which games may be seen and played from the PC.
+- **Tools**: try a `.cia` in [Azahar](https://azahar-emu.org) on the PC, take games from programs that send to FBI (point them at `127.0.0.1`), and check for updates.
 
 To send a build from a script or an editor:
 
@@ -126,6 +127,7 @@ Press X on the 3DS, tap the seal, or ask Claude to pause an install or upload. I
 - B stops a transfer. L + Y forgets every paired PC (hold L to see the hint).
 - Sending runs at about 1 MB/s on the one console it was tried on (0.2 to 0.5 MB/s before 0.3.1). Copying back is about 1.5 MB/s.
 - From 0.3.0 it can update itself over Wi-Fi with `update_pocket_post`. A small helper app appears on the HOME Menu while that runs, then removes itself. Older versions need FBI.
+- From 0.8.0, the 3DS and Pocket Post Office each offer new versions and install one once you say yes. They only accept releases signed with the author's key, which isn't on GitHub. Files you send from your own paired PC aren't checked this way, so your own builds still install. A copy made with `git clone` is never replaced: use `git pull`.
 - Game Boy Advance Virtual Console saves can be copied off, in the console's raw format, but not put back yet. DS game cards aren't supported.
 - Files copied off the console go in `from 3DS`, which git ignores. Don't publish what's in there.
 

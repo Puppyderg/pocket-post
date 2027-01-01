@@ -1,5 +1,5 @@
 """The window and the one-line command, against the 3DS app's real server code on a pretend SD card.
-usage: python test_office.py <host.exe> [Office or Bench]     (one at a time; uses port 4953 on this PC only, or POCKETPOST_PORT)"""
+usage: python test_office.py <host.exe> [Office, Bench or Tools]     (one at a time; uses port 4953 on this PC only, or POCKETPOST_PORT)"""
 import atexit
 import http.client
 import json
@@ -47,6 +47,7 @@ class Office(unittest.TestCase):
     @classmethod
     def window(cls):
         pp.pair_3ds((DEV / "code.txt").read_text(), "127.0.0.1")
+        (BOX / "office").mkdir(exist_ok=True); (BOX / "office/updates.json").write_text(json.dumps({"at": time.time()}))      # so tests never ask GitHub
         quiet = Path(sys.executable).with_name("pythonw.exe")         # what the launcher uses, and so what its installs run in
         cls.w = command("window", "--quiet", exe=str(quiet) if quiet.exists() else sys.executable)
         atexit.register(cls.w.kill)
@@ -295,6 +296,130 @@ class Bench(Office):
 
 for name in [n for n in dir(Office) if n.startswith("test_")]:
     setattr(Bench, name, None)          # those have run already
+
+
+class Tools(Office):
+    """The window of a copy of the program that trusts a pretend GitHub, so it can really replace its own files."""
+    OLD, NEW = pp.VERSION, "9.9.9"
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(HERE.parent)); BOX.mkdir(exist_ok=True)
+        import test_signed
+        cls.hub, cls.signed = test_signed.GitHub(), test_signed
+        for d in ("sd/cias", "titles", "saves"):
+            (DEV / d).mkdir(parents=True)
+        cls.app = BOX / "my app"
+        cls.files = cls.copy_of(cls.OLD)
+        for n, d in cls.files.items():
+            (cls.app / n).parent.mkdir(parents=True, exist_ok=True); (cls.app / n).write_bytes(d)
+        global OFFICE
+        OFFICE = cls.app / "pc/office.py"
+        (BOX / "azahar.bat").write_text(f'@echo off\r\necho %1>"{BOX}\\ran.txt"\r\nping -n 30 127.0.0.1 >nul\r\n')
+        cls.p = base.start(); cls.window()
+
+    @classmethod
+    def copy_of(cls, version):
+        out, root = {}, HERE.parent
+        for p in [*(root / "pc").glob("*.*"), *(root / "art/raw").glob("*.png"), *root.glob("*.bat")]:
+            out[p.relative_to(root).as_posix()] = p.read_bytes()
+        def swap(name, a, b):
+            assert out[name].count(a) == 1, (name, a); out[name] = out[name].replace(a, b)
+        at = f"http://127.0.0.1:{cls.hub.plain.server_port}".encode(); real = cls.signed.updates
+        for a, b in ((b'KEY = "04', b'KEY = "' + cls.signed.PUBLIC.encode() + b'"  # "04'), (b'API = "https', b'API = "' + at + b'/repos/x"  # "https'), (b'FILES = "https', b'FILES = "' + at + b'/dl"  # "https')):
+            swap("pc/updates.py", a, b)
+        swap("pc/tools.py", b"FBI_PORT = 5000", b"FBI_PORT = 5077")
+        if version != cls.OLD:
+            swap("pc/pocket_post.py", b'VERSION = "' + cls.OLD.encode(), b'VERSION = "' + version.encode())
+        return out
+
+    @classmethod
+    def tearDownClass(cls):
+        w = json.loads((BOX / "office/window.json").read_text())        # the window that took over has to be stopped by its own number
+        out = subprocess.run(["netstat", "-ano", "-p", "tcp"], capture_output=True, text=True).stdout
+        pid = next((l.split()[-1] for l in out.splitlines() if f"127.0.0.1:{w['port']} " in l and "LISTENING" in l), None)
+        if pid: subprocess.run(["taskkill", "/F", "/PID", pid], capture_output=True)
+        super().tearDownClass()
+
+    def game(self, flags=4, kind=0, program=2):
+        d = bytearray(cia(GAME + 0x900, 5000)); up = lambda v: (v + 63) & ~63
+        at = up(up(0x2020 + 32) + 0xA00) + up(0x350); body = at + up(0xB64)
+        struct.pack_into(">IHHQ", d, at + 0xB04, 0, 0, kind, 5000); d[body + 0x100:body + 0x104] = b"NCCH"; d[body + 0x18F] = flags; d[body + 0x18D] = program
+        return bytes(d), bytes(d[body:body + 5000])
+
+    def sender(self, files, host="127.0.0.1", raw=None):
+        """What servefiles.py does, step by step."""
+        import functools, http.server, socket
+        where = BOX / "serve"; where.mkdir(exist_ok=True)
+        for n, d in files.items(): (where / n).write_bytes(d)
+        class H(http.server.SimpleHTTPRequestHandler):
+            def log_message(s, *a): pass
+        web = http.server.HTTPServer(("127.0.0.1", 0), functools.partial(H, directory=str(where))); threading.Thread(target=web.serve_forever, daemon=True).start()
+        say = raw if raw is not None else "".join(f"{host}:{web.server_port}/{n.replace(' ', '%20')}\n" for n in files).encode()
+        with socket.create_connection(("127.0.0.1", 5077), 10) as s:
+            s.settimeout(30); s.sendall(struct.pack("!L", len(say)) + say if raw is None else raw); 
+            try: got = s.recv(1)
+            except ConnectionResetError: got = b"\0"       # it hung up on nonsense without reading the rest
+        web.shutdown(); web.server_close(); return got
+
+    def test_azahar(self):
+        good, inside = self.game(); f = BOX / "try me.cia"; f.write_bytes(good)
+        env = {k: str(BOX) for k in ("ProgramFiles", "LocalAppData", "ProgramFiles(x86)")}
+        code, _, err = finish(command("try", f, **env)); self.assertEqual(code, 1); self.assertIn("can't find Azahar", err)
+        (BOX / "office/tools/tools.json").write_text(json.dumps({"azahar": str(BOX / "azahar.bat")}))
+        code, out, err = finish(command("try", f)); self.assertEqual((code, err), (0, "")); self.assertIn("starting in Azahar", out)
+        for _ in range(100):
+            if (BOX / "ran.txt").exists() and (BOX / "ran.txt").read_text().strip(): break
+            time.sleep(.05)
+        ran = Path((BOX / "ran.txt").read_text().strip().strip('"')); self.assertEqual(ran.suffix, ".cxi"); self.assertEqual(ran.read_bytes(), inside)
+        for more, words in ({"flags": 0}, "encrypted"), ({"kind": 1}, "encrypted"), ({"program": 1}, "no program"):
+            f.write_bytes(self.game(**more)[0]); code, _, err = finish(command("try", f)); self.assertEqual(code, 1); self.assertIn(words, err)
+        f.write_bytes(good[:0x3000]); self.assertEqual(finish(command("try", f))[0], 1)
+        self.assertEqual(self.state()["turns"], [])
+
+    def test_senders(self):
+        import socket
+        with self.assertRaises(OSError): socket.create_connection(("127.0.0.1", 5077), 2)         # off until someone turns it on
+        self.assertEqual(self.ask("/api/senders", {"on": True})[0], 200); self.assertTrue(self.state()["tools"]["senders"])
+        self.assertEqual(self.sender({"my game.cia": cia(GAME + 0x910), "second.cia": cia(GAME + 0x911), "key.tik": b"x"}), b"\0")
+        s = self.until(lambda s: sum(j["state"] == "done" for j in s["jobs"]) == 2); self.assertEqual({j["name"] for j in s["jobs"]}, {"my game.cia", "second.cia"})
+        self.assertIn("Added my game.cia, second.cia", s["tools"]["said"]); self.assertIn("key.tik was left out", s["tools"]["said"])
+        for raw in b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", b"\0\0\0\0", b"\0\0\0\5a.cia", b"\xff" * 20:
+            self.assertEqual(self.sender({}, raw=raw), b"\0", raw)
+        for link in "http://192.0.2.1/x.cia", "http://example.com/x.cia", "ftp://127.0.0.1/x.cia", "file:///c:/x.cia", "http://0.0.0.0/x.cia", "http://127.0.0.1:1/x.cia", "http://[::1", "http://127.0.0.1:99999/x.cia":
+            self.assertEqual(self.sender({}, raw=struct.pack("!L", len(link)) + link.encode()), b"\0")
+        self.assertEqual(len(self.state()["jobs"]), 2)
+        self.ask("/api/senders", {"on": False}); time.sleep(.3)
+        with self.assertRaises(OSError): socket.create_connection(("127.0.0.1", 5077), 2)
+        for j in self.state()["jobs"]: self.ask("/api/job", {"id": j["id"], "do": "clear"})
+        self.assertEqual(list((BOX / "office/outbox").iterdir()), [])
+
+    def test_z_update_everything(self):     # last, because nothing is the same afterwards
+        import io, zipfile
+        new, b = {**self.copy_of(self.NEW), "pc/added.py": b"1"}, io.BytesIO()
+        with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+            for n, d in new.items(): z.writestr(n, d)
+        self.hub.release(self.NEW, cia=cia(self.signed.POST, 900_000), pc=b.getvalue(), signer="other.pem")
+        self.until(lambda s: s["console"]["state"] == "here")
+        self.assertEqual(self.ask("/api/update", {"do": "check"})[0], 200); n = self.state()["news"]; self.assertEqual((n["newest"], n["pc"], n["late"], n["why"]), (self.NEW, True, True, ""))
+        self.assertEqual(self.ask("/api/update", {"do": "pc"})[0], 409)                          # not signed by us, so nothing may change
+        self.assertTrue(all((self.app / k).read_bytes() == d for k, d in self.files.items()))
+        self.hub.files["update.txt"] = self.signed.release.make_label(self.NEW, self.hub.files["PocketPost.cia"], b.getvalue(), BOX / "sign.pem").encode()
+        base.mark("swap"); self.assertEqual(self.ask("/api/update", {"do": "pc"})[0], 200)
+        for _ in range(200):            # the same page, now answered by the new version
+            try:
+                if self.state()["version"] == self.NEW: break
+            except OSError: pass
+            time.sleep(.1)
+        self.assertEqual(self.state()["version"], self.NEW); self.assertTrue(all((self.app / k).read_bytes() == d for k, d in new.items()))
+        type(self).p.wait(40); self.assertEqual((DEV / "launched.txt").read_text(), "000400000f3c3100")    # and the 3DS follows by itself
+        self.assertEqual((DEV / "sd/3ds/PocketPost/update.cia").read_bytes(), self.hub.files["PocketPost.cia"])
+        base.mark("swap", False); type(self).p = base.start()
+        s = self.until(lambda s: any(j.get("update") and j["state"] == "done" for j in s["jobs"])); self.assertFalse(s["news"]["then"]); self.assertEqual(s["turns"], [])
+
+
+for n in [n for n in dir(Office) if n.startswith("test_")]:     # Tools borrows Office's helpers, not its tests
+    setattr(Tools, n, None)
 
 
 if __name__ == "__main__":

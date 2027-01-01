@@ -31,11 +31,12 @@ form.new{display:grid;gap:12px}form.new .f{display:grid;gap:4px}form.new .f>div{
 details{border-top:1px solid var(--line);padding-top:12px}summary{cursor:pointer;font-weight:600}code{display:block;background:#fff;border-radius:8px;padding:10px;margin:8px 0;font:14px/1.5 Consolas,monospace;white-space:nowrap;overflow-x:auto;user-select:all}
 </style></head><body>
 <div class="view"><img id="panda" alt=""><div class="bubble" id="bubble" role="status">Looking for your 3DS</div><div class="facts" id="facts" hidden></div></div><div class="air"></div>
-<nav role="tablist" aria-label="Parts"><button role="tab" data-tab="queue">In line</button><button role="tab" data-tab="projects">Projects</button><button role="tab" data-tab="crashes">Crashes<span class="dot" id="crashDot" hidden title="New"></span></button><button role="tab" data-tab="speed">Log and speed</button><button role="tab" data-tab="pictures">Pictures</button></nav>
+<nav role="tablist" aria-label="Parts"><button role="tab" data-tab="queue">In line</button><button role="tab" data-tab="projects">Projects</button><button role="tab" data-tab="crashes">Crashes<span class="dot" id="crashDot" hidden title="New"></span></button><button role="tab" data-tab="speed">Log and speed</button><button role="tab" data-tab="pictures">Pictures</button><button role="tab" data-tab="tools">Tools</button></nav>
 <main>
 <div id="said" role="alert" hidden><span></span><button>OK</button></div>
 <section id="pair" hidden><h2>Pair this PC with your 3DS</h2><p>Type the six digits from the bottom screen of Pocket Post, then press A on the 3DS.</p>
 <form><input inputmode="numeric" autocomplete="off" maxlength="7" aria-label="Six-digit code" required><button class="main">Pair</button></form></section>
+<section class="card" id="newer" hidden><div class="bar"><div><h2 id="newTitle"></h2><small id="newSay"></small></div><button id="newSkip">Skip this one</button><button class="main" id="newGo">Update</button></div></section>
 <div role="tabpanel" id="queue">
 <section class="drop"><div><h2>Drop games here</h2><small>.cia files. They go to your 3DS one after another.</small></div><label><input type="checkbox" id="start"> Start it afterwards</label><button class="main" id="pick">Choose files</button></section>
 <section id="askBox" hidden><h2>Needs you</h2><div id="ask"></div></section>
@@ -51,6 +52,7 @@ details{border-top:1px solid var(--line);padding-top:12px}summary{cursor:pointer
 <div class="f build"><label for="fCommand">Build command</label><div><input id="fCommand" placeholder="make"></div><small>Runs in that folder on this PC. Leave it empty if something else builds the .cia, and it is sent each time it changes.</small></div>
 <div class="f build"><label for="fCia">The .cia it makes</label><div><input id="fCia" placeholder="game.cia"><button type="button" data-choose="cia" data-for="fCia">Choose</button></div></div>
 <div class="f build"><label for="fElf">The .elf it makes, if you want crashes to show code lines</label><div><input id="fElf" placeholder="game.elf"><button type="button" data-choose="elf" data-for="fElf">Choose</button></div></div>
+<label class="build"><input type="checkbox" id="fAzahar"> Try it in Azahar on this PC instead of the 3DS</label>
 <div class="f copy" hidden><label for="fTo">Folder on the SD card</label><div><input id="fTo" placeholder="/luma/titles/0004000000000000/romfs"></div><small>Files there are replaced by the ones you save. Nothing is deleted from the card.</small></div>
 <div class="f"><label for="fName">Name</label><div><input id="fName" maxlength="60" placeholder="The folder's name"></div></div>
 <div class="bar"><span></span><button type="button" id="cancel">Cancel</button><button class="main">Add</button></div></form>
@@ -66,6 +68,10 @@ details{border-top:1px solid var(--line);padding-top:12px}summary{cursor:pointer
 <section><div class="bar"><div><h2>What the 3DS shows</h2><small id="picSay">Start a game that is turned on below, or a test build.</small></div><label><input type="checkbox" id="watch"> Keep looking</label><button class="main" id="snap">Take pictures</button><button id="picFolder">Open folder</button></div></section>
 <div class="screens" id="screens" hidden><img id="top" width="400" height="240" alt="Top screen"><img id="low" width="320" height="240" alt="Bottom screen"></div>
 <section><div class="bar"><div><h2>Games that can be seen and played from here</h2><small>A change counts from the next time the game starts. Leave it off for games you play online.</small></div><button id="gamesAgain">Show games</button></div><div id="games"></div></section></div>
+<div role="tabpanel" id="tools" hidden>
+<section><div class="bar"><div><h2>Azahar</h2><small id="azSay"></small></div><button id="azFind">Choose azahar.exe</button><button class="main" id="azTry">Try a .cia</button></div></section>
+<section><div class="bar"><div><h2>Programs that send to FBI</h2><small>Point them at <b>127.0.0.1</b> instead of your 3DS. Their .cia files join the line here. Only programs on this PC can connect.</small></div><label><input type="checkbox" id="fbi"> On</label></div><small id="fbiSay" role="status"></small></section>
+<section><div class="bar"><div><h2>Updates</h2><small id="verSay"></small></div><button id="verCheck">Check now</button></div><small>It asks GitHub once a day while this window is open, and always asks you before changing anything. Every update has to be signed by WillowToy.</small></section></div>
 </main>
 <script>
 const $=i=>document.getElementById(i),key=location.hash.slice(1),esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
@@ -82,7 +88,7 @@ setInterval(()=>{const m=pics[Date.now()<cheer?'cheer':mood];frame=still.matches
 // ---- drawing
 const html={};function put(id,h){if(html[id]!==h){html[id]=h;$(id).innerHTML=h}}
 function row(t,i,T,job){const sending=T&&i==0&&t.busy,p=sending?T.got/T.total*100:0,held=sending&&T.state!='running';
- const title=job?job.name:t.task,who=job?(t.has?'':`From this window, about ${t.minutes} min`):`${t.name}${t.has?t.left?`, about ${t.left} more min`:'':`, about ${t.minutes} min`}`;
+ const title=job?(job.update?`Update the 3DS to ${job.name}`:job.name):t.task,who=job?(t.has?'':`From this window, about ${t.minutes} min`):`${t.name}${t.has?t.left?`, about ${t.left} more min`:'':`, about ${t.minutes} min`}`;
  const say=T&&sending?(T.state=='paused'?`Paused at ${size(T.got)} of ${size(T.total)}`:T.state=='waiting'?`Picking up from ${size(T.got)} of ${size(T.total)}`:`${size(T.got)} of ${size(T.total)}${left(T)}`):t.busy&&!job?`Now: ${t.busy}`:'';
  return `<div class="row ${held?'held':''}"><div><b>${esc(title)}</b>${sending?`<div class="prog"><i style="width:${p}%"></i></div>`:''}<small>${esc([say,who].filter(Boolean).join('. '))}</small></div>${
  sending?`${T.state=='running'?'<button data-t="pause">Pause</button>':'<button class="main" data-t="go">Carry on</button>'}<button data-t="stop">Stop</button>`
@@ -101,12 +107,13 @@ function draw(){const c=S.console,T=c.state=='here'&&c.transfer||null;if(T&&T.st
  put('line',h||'<div class="row"><small>Nothing is waiting. Claude\'s jobs show up here too.</small></div>');
  const D=S.jobs.filter(j=>j.state!='waiting'&&j.state!='sending').reverse(),over=j=>j.state=='done'||j.state=='gone';
  for(const[id,L]of[['ask',D.filter(j=>!over(j))],['done',D.filter(over)]]){$(id+'Box').hidden=!L.length;put(id,L.map(j=>{const b=(d,t,m)=>`<button ${m?'class="main"':''} data-j="${j.id}" data-do="${d}">${t}</button>`;
-  return `<div class="row"><div><b>${esc(j.name)}</b><small>${esc(j.state=='exists'?'A version of this is already installed. Installing over it normally keeps its save.':j.state=='gone'?'Stopped. Nothing was installed.':j.text)}</small></div>${
+  return `<div class="row"><div><b>${esc(j.name)}</b><small>${esc(j.state=='exists'?'A version of this is already installed. Installing over it normally keeps its save.':j.state=='gone'?(j.update?'Stopped. Your 3DS keeps its version.':'Stopped. Nothing was installed.'):j.text)}</small></div>${
   j.state=='exists'?b('replace','Install over it',1):j.state=='held'?'<button class="main" data-t="go">Carry on</button>':j.state=='done'?'':b('again','Try again')}${b('clear',j.state=='exists'?'Leave it':'Clear')}</div>`}).join(''))}
  const now=new Set(S.jobs.filter(j=>j.state=='done').map(j=>j.id));if(known&&[...now].some(i=>!known.has(i)))cheer=Date.now()+4000;known=now;
- $('crashDot').hidden=!S.crash;drawProjects();
+ $('crashDot').hidden=!S.crash;drawProjects();drawTools();
  $('cmd').textContent=`"${S.command}" send "YourGame.cia" --start --close`}
-async function look(){try{S=await ask('/api/state');lost=0;draw()}catch(e){if(++lost==4)complain('This window lost its connection. Close it and open it again.')}}
+let mine='',waiting=false;
+async function look(){try{S=await ask('/api/state');lost=0;if(mine&&mine!=S.version){location.reload();return}mine=S.version;draw()}catch(e){if(waiting&&++lost<40)return;if(++lost==4||waiting)complain('This window lost its connection. Close it and open it again.')}}
 setInterval(look,1000);look();
 // ---- buttons
 document.querySelector('main').addEventListener('click',e=>{const b=e.target.closest('button'),d=b?.dataset;if(!d)return;if(d.t=='stop'&&!confirm('Stop this one? The part that has arrived is thrown away.'))return;if(d.t)act('/api/transfer',{do:d.t},b);else if(d.n)act('/api/turn',{n:+d.n,to:d.to},b);else if(d.j)act('/api/job',{id:d.j,do:d.do},b)});
@@ -121,13 +128,25 @@ document.querySelector('nav').onkeydown=e=>{const B=[...document.querySelectorAl
 async function get(path,body,b){if(b)b.disabled=true;try{return await ask(path,body||{})}catch(e){complain(e.message=='Failed to fetch'?'This window lost its connection. Close it and open it again.':e.message)}finally{if(b)b.disabled=false}}
 // ---- projects
 const WORD={off:'Off',watching:'Watching',building:'Building',sending:'Sending',failed:'Needs a look'};
-function drawProjects(){put('list',S.projects.map(p=>`<div class="row"><div><b>${esc(p.name)}</b><small>${esc(WORD[p.state])}${p.text?`. ${esc(p.text)}`:''}${p.state=='failed'&&p.on?' Save again to retry.':''}</small><small>${esc(p.kind=='copy'?`${p.folder} to ${p.to}`:p.command?`${p.folder}, runs ${p.command}`:p.cia)}</small>${p.state=='failed'&&p.tail?`<pre>${esc(p.tail)}</pre>`:''}</div>${
+function drawProjects(){put('list',S.projects.map(p=>`<div class="row"><div><b>${esc(p.name)}</b><small>${esc(WORD[p.state])}${p.text?`. ${esc(p.text)}`:''}${p.state=='failed'&&p.on?' Save again to retry.':''}</small><small>${esc(p.kind=='copy'?`${p.folder} to ${p.to}`:p.command?`${p.folder}, runs ${p.command}${p.azahar?', then Azahar':''}`:p.azahar?`${p.cia}, in Azahar`:p.cia)}</small>${p.state=='failed'&&p.tail?`<pre>${esc(p.tail)}</pre>`:''}</div>${
  p.state=='off'?`<button class="main" data-p="${p.id}" data-do="on">Turn on</button><button data-p="${p.id}" data-do="forget">Remove from list</button>`:!p.on?`<button class="main" data-p="${p.id}" data-do="on">Turn on again</button><button data-p="${p.id}" data-do="off">Turn off</button>`:`<button data-p="${p.id}" data-do="off">Turn off</button>`}</div>`).join('')||'<div class="row"><small>No projects yet.</small></div>')}
 $('list').onclick=e=>{const b=e.target.closest('[data-p]');if(b)act('/api/project',{id:b.dataset.p,do:b.dataset.do},b)};
 $('newProject').onclick=()=>{$('form').hidden=false;$('fFolder').focus()};$('cancel').onclick=()=>$('form').hidden=true;
 $('form').onchange=()=>{const copy=$('form').kind.value=='copy';document.querySelectorAll('.build').forEach(x=>x.hidden=copy);document.querySelector('.copy').hidden=!copy};
 document.querySelectorAll('[data-choose]').forEach(b=>b.onclick=async()=>{const d=await get('/api/choose',{what:b.dataset.choose},b);if(d&&d.path)$(b.dataset.for).value=d.path});
-$('form').onsubmit=async e=>{e.preventDefault();const v=i=>$(i).value,d=await get('/api/project',{do:'add',kind:$('form').kind.value,folder:v('fFolder'),command:v('fCommand'),cia:v('fCia'),elf:v('fElf'),to:v('fTo'),name:v('fName')});if(d){$('form').reset();$('form').onchange();$('form').hidden=true;look()}};
+$('form').onsubmit=async e=>{e.preventDefault();const v=i=>$(i).value,d=await get('/api/project',{do:'add',kind:$('form').kind.value,folder:v('fFolder'),command:v('fCommand'),cia:v('fCia'),azahar:$('fAzahar').checked,elf:v('fElf'),to:v('fTo'),name:v('fName')});if(d){$('form').reset();$('form').onchange();$('form').hidden=true;look()}};
+// ---- tools and updates
+function drawTools(){const t=S.tools,n=S.news,N=n.newest;
+ $('azSay').textContent=t.azahar?`Runs a build on this PC, without the 3DS. Found at ${t.azahar}`:'Runs a build on this PC, without the 3DS. I can\'t find Azahar yet. If you have it, show me where.';$('azTry').disabled=!t.azahar;
+ if(!$('fbi').disabled)$('fbi').checked=t.senders;$('fbiSay').textContent=t.said;$('fAzahar').disabled=!t.azahar;
+ const pc=n.pc&&!n.why,con=n.late&&!S.jobs.some(j=>j.update&&(j.state=='waiting'||j.state=='sending')),show=!n.skipped&&!n.then&&(pc||con);$('newer').hidden=!show&&!waiting;
+ if(show&&!waiting){$('newTitle').textContent=pc?`Pocket Post ${N} is out`:`Your 3DS can have Pocket Post ${N}`;$('newGo').dataset.do=pc?'pc':'3ds';
+  $('newSay').textContent=pc?'Updates this PC, then your 3DS when Pocket Post is open on it. Restart open Claude chats afterwards.':`It has ${n.console} now. Pocket Post closes, updates itself and opens again.`}
+ $('verSay').textContent=[`This PC has ${S.version}`+(n.console?`, and your 3DS has ${n.console}`:'')+'.',N?`The newest is ${N}.`:'',n.skipped?'You skipped it.':'',n.then?'Open Pocket Post on your 3DS to finish updating.':'',n.pc&&n.why?n.why:'',n.error].filter(Boolean).join(' ')}
+$('newGo').onclick=async e=>{const d=e.target.dataset.do;if(d=='pc'){waiting=true;$('newSay').textContent='Getting it from GitHub and checking its signature';const r=await get('/api/update',{do:d},e.target);if(r){$('newSay').textContent='Updated. This window reloads in a moment.';e.target.disabled=true}else{waiting=false;look()}}else{await get('/api/update',{do:d},e.target);look()}};
+$('newSkip').onclick=async e=>{await get('/api/update',{do:'skip'},e.target);look()};$('verCheck').onclick=async e=>{await get('/api/update',{do:'check'},e.target);look()};
+$('fbi').onchange=async e=>{const on=e.target.checked;e.target.disabled=true;await get('/api/senders',{on});e.target.disabled=false;look()};
+$('azFind').onclick=async e=>{await get('/api/azahar',{do:'find'},e.target);look()};$('azTry').onclick=async e=>{const d=await get('/api/azahar',{do:'try'},e.target);if(d&&d.said)$('azSay').textContent=d.said};
 // ---- crashes
 let crashed=false;
 async function crashes(path='/api/crashes',b=$('crashAgain')){if(!html.crashList)put('crashList','<small>Looking at the SD card.</small>');const d=await get(path,{},b);if(!d){put('crashList','<small>Open Pocket Post on your 3DS, then press Look again.</small>');return}crashed=true;

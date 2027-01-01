@@ -350,6 +350,11 @@ static void keys(void)
         game_keys(k, t);
     } else {
         if (g.message[0] && (k & (KEY_A | KEY_TOUCH))) { pl_lock(); g.message[0] = 0; pl_unlock(); }
+        if (ui_offer(pl_ms())) {
+            bool low = (k & KEY_TOUCH) && t.py >= 160 && t.py < 196;
+            if ((k & KEY_A) || (low && t.px >= 20 && t.px < 154)) { g.want_update = true; return; }
+            if ((k & KEY_B) || (low && t.px >= 166 && t.px < 300)) { g.want_skip = true; return; }
+        }
         if (k & KEY_START) g.quit = true;
         if (k & KEY_X) g.want_new_code = true;
         if ((k & KEY_Y) && (held & KEY_L)) g.want_forget = true;

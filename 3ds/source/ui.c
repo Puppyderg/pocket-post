@@ -198,6 +198,11 @@ static void note_text(const char *s, float x, float y, float w)     // wraps by 
     }
 }
 
+bool ui_offer(uint64_t now)
+{
+    return g.newer && !g.skipped && !g.want_skip && !g.want_update && g.ask == ASK_NONE && g.job == JOB_NONE && !g.message[0] && !g.games_open && !ui_opening(now) && !(g.nqueue > 1 && since(now, g.queue_at, 20 * 60000));
+}
+
 bool ui_games(void) { return g.games_open && g.ask != ASK_WAITING && g.job == JOB_NONE && !g.message[0]; }
 
 static void games(void)
@@ -272,6 +277,10 @@ static void bottom(uint64_t now)
     }
 
     card(8, 130, 304, 76);
+    if (ui_offer(now)) {
+        snprintf(a, sizeof a, "Version %s is out!", g.newest); gfx_text(a, 160, 138, .54f, INK, AL_CENTER, 280);
+        button(22, 166, 130, "A", "Update me", TEAL); button(168, 166, 130, "B", "Skip this one", 0x8A6FA8FF);
+    } else
     if (g.nqueue > 1 && since(now, g.queue_at, 20 * 60000)) {       // chats taking turns
         for (int i = 0; i < g.nqueue; i++) {
             float y = 136 + i * 16; char d[2] = { '0' + i, 0 };

@@ -16,3 +16,8 @@ pairs*.txt
 __pycache__/
 *.pyc
 plugin/build/
+
+# Signed releases, and anything that looks like a private key
+dist/
+*.pem
+*.key

@@ -2,6 +2,16 @@
 
 Newest first. Every version so far is a beta, tested on one New 3DS.
 
+## 0.8.0 (not released yet)
+
+**Updates with one button, and more tools to work with.**
+
+- **Press A to update, on the 3DS.** When there's a new version, Pocket Post offers it. B skips that version. It asks for the charger first if the battery is under 30%.
+- **Or press Update in Pocket Post Office.** It updates the PC, then the 3DS. It looks once a day while it's open, and always asks.
+- **Every update has to be signed.** The signing key isn't on GitHub, so a file swapped there is refused. So is an old version posted as a new one.
+- **Try a build in Azahar,** the 3DS emulator, from the new Tools tab, from a project, or with `pocketpost try game.cia`. Nothing gets installed in Azahar.
+- **Programs that send to FBI work too.** Turn it on in the Tools tab and point them at 127.0.0.1. Their `.cia` files join the line. Only programs on the same PC can connect.
+
 ## 0.7.1
 
 **A window on your PC, pausing, and an update check.** The biggest update so far. It also holds everything from 0.6.0, 0.6.1 and 0.7.0, which were never published.

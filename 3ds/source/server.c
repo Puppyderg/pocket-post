@@ -852,6 +852,51 @@ static void do_update(Req *r)
     s_launch = UPDATER_ID;
 }
 
+// Someone pressed A on the offer: fetch the new version from GitHub and hand over to the updater.
+const Github *update_from = &GITHUB;
+
+static void get_update(void)
+{
+    static const char *const say[] = { [ANS_OFFLINE] = "The connection to GitHub dropped.", [ANS_CLOCK] = "The 3DS's date looks wrong.", [ANS_STRANGER] = "That wasn't GitHub.", [ANS_BUSY] = "GitHub is busy. Try later.",
+        [ANS_ODD] = "GitHub's answer made no sense.", [ANS_BROKEN] = "The SD card couldn't take it.", [ANS_MISSING] = "That version has no signature.", [ANS_FORGED] = "It isn't signed by WillowToy!" };
+    char to[PATH_MAX_], name[40]; const char *why = NULL; int pct; bool plug; Label l = {0}; uint64_t id = 0;
+    pl_battery(&pct, &plug);
+    if (pct >= 0 && pct < 30 && !plug) { note("Charge me first, then update"); pl_lock(); g.sad_at = pl_ms(); pl_unlock(); return; }
+    snprintf(to, sizeof to, "%s" APP_DIR "/update.cia", pl_root()); snprintf(name, sizeof name, "version %s", g.newest);
+    job_begin(JOB_RECEIVE, name, 0);
+    Answer a = update_label(update_from, g.newest, &l);
+    if (a == ANS_OK) { pl_lock(); g.job_total = l.size; pl_unlock(); }
+    if (a == ANS_OK && l.size + (64ULL << 20) > pl_free_space()) why = "The SD card is too full.";
+    else if (a == ANS_OK) a = update_file(update_from, &l, to);
+    if (g.cancel) why = "Update stopped";
+    else if (!why && a != ANS_OK) why = say[a] ? say[a] : "The update didn't work.";
+    if (!why) {
+        FILE *f = fopen(to, "rb"); size_t n = f ? fread(s_chunk, 1, CHUNK, f) : 0; if (f) fclose(f);
+        if (cia_check(s_chunk, n, l.size, &id) || id != APP_TITLE_ID) why = "That is not Pocket Post.";
+        else if (pl_install_updater()) why = "The updater wouldn't install.";
+    }
+    if (why) remove(to);
+    g.cancel = false; job_end(!why);
+    if (why) { note("%s", why); return; }
+    s_launch = UPDATER_ID;
+}
+
+static void skip_path(char *p, size_t n) { snprintf(p, n, "%s" APP_DIR "/skip.txt", pl_root()); }
+
+static void skip_load(void)          // B on the offer means: not this version, but tell me about the next
+{
+    char p[PATH_MAX_], v[16] = ""; skip_path(p, sizeof p);
+    FILE *f = fopen(p, "r"); if (f) { if (!fgets(v, sizeof v, f)) v[0] = 0; fclose(f); }
+    pl_lock(); g.skipped = v[0] && !strcmp(v, g.newest); pl_unlock();
+}
+
+static void skip_save(void)
+{
+    char p[PATH_MAX_]; skip_path(p, sizeof p);
+    FILE *f = fopen(p, "w"); if (f) { fputs(g.newest, f); fclose(f); }
+    pl_lock(); g.skipped = true; pl_unlock();
+}
+
 // Receives and throws away, to tell slow Wi-Fi from a slow card.
 static void do_speed(Req *r)
 {
@@ -1373,13 +1418,16 @@ void server_run(void)
     if (!s_chunk || !s_next || !pl_random(rnd, 16)) { note("Couldn't start. Please restart me."); return; }
     hex(rnd, 16, s_session);
     pairs_load(); new_code(); plugin_refresh();
-    s_main = &r;
+    s_main = &r; bool told = false; g.skipped = true;      // until skip.txt has been read
     while (!g.quit) {
         if (g.want_games) { g.want_games = false; games_load(); }
         pl_lock(); uint64_t flip = g.want_flip; pl_unlock();
         if (flip) { game_flip(flip); pl_lock(); g.want_flip = 0; pl_unlock(); }
         if (g.want_new_code) { new_code(); g.want_new_code = false; }
         if (g.want_forget) { s_npairs = 0; note(pairs_save() ? "Forgot every paired PC" : "Couldn't update the pairings"); g.want_forget = false; }
+        if (g.newer && !told) { skip_load(); told = true; }
+        if (g.want_skip) { skip_save(); g.want_skip = false; }
+        if (g.want_update) { get_update(); g.want_update = false; if (s_launch) { pl_lock(); g.launch = s_launch; pl_unlock(); s_launch = 0; } }
         if (!caller(&r, 300)) continue;
         g.cancel = false; s_ticket[0] = 0;
         if (read_request(&r)) answer(&r);

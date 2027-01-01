@@ -4,6 +4,7 @@
   pocketpost send game.cia                  install it, over an older version if there is one
   pocketpost send game.cia --start          then start it
   pocketpost send game.cia --start --close  first close this same game if a test build of it is running (anything unsaved is lost)
+  pocketpost try game.cia                   run it in Azahar on this PC, without the 3DS
   pocketpost status | queue | pause | resume | stop
 
 send waits in the same line as Claude's chats. More options: --keep (don't replace an installed version), --wait MINUTES
@@ -27,10 +28,14 @@ from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pocket_post as pp  # noqa: E402
 import bench  # noqa: E402
+import tools  # noqa: E402
+import updates  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 OFFICE = Path(os.environ.get("POCKETPOST_OFFICE", pp.CONFIG.with_name(".pocketpost-office")))
 JOBS, OUTBOX, OPEN = OFFICE / "jobs", OFFICE / "outbox", OFFICE / "window.json"
+NEWS, RELEASES = OFFICE / "updates.json", OFFICE / "updates"
+DAY = 86400
 ACTIVE = ("waiting", "sending")
 STALE = 45              # seconds without a sign of life before a job counts as cut off
 HIDDEN = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
@@ -212,6 +217,38 @@ def resume(a):
         return 1
 
 
+def update_3ds(a):
+    """Gives the 3DS the newest signed version, in its turn."""
+    job = Job(a.job)
+    pp.STAYS.append(True)
+    threading.Thread(target=pp.beating, daemon=True).start()
+    pp.ME["name"] = "Pocket Post Office"
+    try:
+        job.say(turn=stand_in_line("update Pocket Post", 3, 720, lambda n, place, who: job.say(state="waiting", turn=n)))
+        job.say(state="sending", text="")
+        st = pp.call("GET", "/status")
+        if pp.number(st["version"]) >= pp.number(a.version):
+            job.say(state="done", text=f"The 3DS already has {st['version']}.")
+            return 0
+        if 0 <= st["battery"] < 30 and not st["charging"]:
+            raise pp.Problem("The 3DS's battery is under 30%. Plug it in, then try again.")
+        print(pp.run("update_pocket_post", {"local_path": str(updates.get(a.version, "cia", RELEASES))}))
+        job.say(state="done", text=f"Your 3DS now has Pocket Post {a.version}.")
+        return 0
+    except pp.Problem as e:
+        job.say(state="gone" if isinstance(e, Gone) else "failed", text=str(e))
+        print(e, file=sys.stderr)
+        return 1
+    except Exception as e:
+        job.say(state="failed", text=f"Something unexpected went wrong ({type(e).__name__}: {e}).")
+        raise
+    finally:
+        try:
+            pp.finish_turn()
+        except (pp.Problem, OSError):
+            pass
+
+
 # ------------------------------------------------------------------ the window
 # A page shown by the browser engine that comes with Windows. Only this PC can reach it, and every request needs a secret
 # that was made when the window opened.
@@ -220,7 +257,12 @@ class Desk:
     def __init__(self):
         self.key, self.seen, self.console = secrets.token_urlsafe(24), time.time(), {"state": "looking"}
         self.wake, self.picking, self.jobs = threading.Event(), threading.Lock(), jobs
-        self.bench = bench.Bench(OFFICE / "desk", self)
+        self.bench, self.tools = bench.Bench(OFFICE / "desk", self), tools.Tools(OFFICE / "tools", self)
+        self.restart, self.updating, self.checking = False, threading.Lock(), ""
+        try:
+            self.news = dict(json.loads(NEWS.read_text("utf-8")))
+        except (OSError, ValueError, TypeError):
+            self.news = {}
 
     def watch(self):
         """What the 3DS is doing, asked only while somebody is looking."""
@@ -229,8 +271,89 @@ class Desk:
                 before, self.console = self.console["state"], self.ask()
                 if self.console["state"] == "here" and before != "here" and not self.console.get("transfer"):
                     self.bench.came_back()
+                try:
+                    self.match_3ds()
+                except (pp.Problem, OSError):
+                    pass
             self.wake.wait(2 if self.console["state"] == "here" else 4)
             self.wake.clear()
+
+    # ---- newer versions
+    def remember(self, **kw):
+        self.news.update(kw)
+        tmp = NEWS.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.news), "utf-8")
+        pp.patiently(lambda: os.replace(tmp, NEWS))
+
+    def look_for_news(self):
+        """Once a day, while the window is open."""
+        while True:
+            if time.time() - self.news.get("at", 0) > DAY or self.news.get("at", 0) > time.time():
+                try:
+                    self.check()
+                except (pp.Problem, OSError):
+                    time.sleep(1800)    # no internet, most likely
+            time.sleep(60)
+
+    def check(self):
+        try:
+            self.remember(newest=updates.newest(), at=time.time())
+            self.checking = ""
+        except pp.Problem as e:
+            self.checking = str(e)
+            raise
+
+    def shown_news(self):
+        n, c = self.news.get("newest"), self.console
+        has = c.get("version") if c["state"] == "here" else None
+        late = lambda v: bool(n and v and pp.number(v) < pp.number(n))
+        return {"newest": n, "at": self.news.get("at"), "error": self.checking, "skipped": bool(n and self.news.get("skip") == n), "pc": late(pp.VERSION), "why": updates.own_files(),
+                "console": has, "late": late(has), "then": bool(n and self.news.get("then") == n)}
+
+    def update(self, do):
+        n = self.news.get("newest")
+        if do == "check":
+            return self.check()
+        if not n:
+            raise pp.Problem("Check for a new version first.")
+        if do == "skip":
+            return self.remember(skip=n, then="")
+        if do == "3ds":
+            return self.update_console(n)
+        if do != "pc":
+            raise pp.Problem("That isn't something an update can do.")
+        if any(j["state"] in ACTIVE for j in jobs()):
+            raise pp.Problem("Something is still on its way to the 3DS. Update when it's done.")
+        if any(p.shown()["on"] for p in self.bench.projects.values()):
+            raise pp.Problem("Turn your projects off first, so the update can't land in the middle of a build.")
+        if not self.updating.acquire(blocking=False):
+            raise pp.Problem("The update is already on its way.")
+        try:
+            updates.put(n, RELEASES)
+            self.remember(then=n)       # the yes was for both, so the 3DS follows as soon as it's there
+            self.restart = True
+        finally:
+            self.updating.release()
+
+    def match_3ds(self):
+        n, c = self.news.get("then"), self.console
+        if not n or self.restart or c["state"] != "here" or c.get("transfer"):
+            return
+        if pp.number(pp.VERSION) >= pp.number(n):       # only once this PC has it
+            self.remember(then="")
+            if pp.number(c["version"]) < pp.number(n):
+                self.update_console(n)
+
+    def update_console(self, n):
+        for j in jobs():
+            if "update" in j:
+                if j["state"] in ACTIVE:
+                    raise pp.Problem("That update is already on its way.")
+                self.clear(j["id"])
+        i = secrets.token_hex(6)
+        write_job(i, {"id": i, "file": "", "name": f"Pocket Post {n}", "size": 0, "start": False, "copy": False, "update": n,
+                      "state": "waiting", "text": "", "turn": 0, "made": time.time(), "at": time.time()})
+        self.go(i)
 
     def ask(self):
         try:
@@ -254,10 +377,35 @@ class Desk:
             turns = [{"n": e["n"], "name": e["name"], "task": e["task"], "minutes": e["minutes"], "has": bool(e["since"]), "busy": e["busy"],
                       "left": max(0, round(((e["busy"] and e.get("ready") or e["until"]) - now) / 60)) if e["since"] else 0} for e in q["turns"]]
         return {"console": self.console, "turns": turns, "jobs": [{k: v for k, v in j.items() if k != "file"} for j in jobs()],
-                "projects": [p.shown() for p in list(self.bench.projects.values())], "crash": self.bench.crash_new,
+                "projects": [p.shown() for p in list(self.bench.projects.values())], "crash": self.bench.crash_new, "tools": self.tools.shown(), "news": self.shown_news(),
                 "command": str(HERE.parent / "pocketpost.bat"), "version": pp.VERSION}
 
     # ---- what the buttons do
+    def take_in(self, name, size, read, start):
+        """A game that came in as bytes: dropped here, or from another program. The copy goes when its row is cleared."""
+        OUTBOX.mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(OUTBOX).free < size + 500e6:
+            raise pp.Problem("This PC's drive is too full to copy that here. Use Choose files instead, which needs no copy.")
+        part = OUTBOX / f"{secrets.token_hex(6)}.part"
+        try:
+            with open(part, "wb") as f:
+                left = size
+                while left:
+                    d = read(min(1 << 20, left))
+                    if not d:
+                        raise pp.Problem("The file didn't arrive whole.")
+                    f.write(d)
+                    left -= len(d)
+            i = secrets.token_hex(6)
+            (OUTBOX / i).mkdir()
+            os.replace(part, OUTBOX / i / name)
+        finally:
+            part.unlink(missing_ok=True)
+        write_job(i, {"id": i, "file": str(OUTBOX / i / name), "name": name, "size": size, "start": bool(start), "copy": True,
+                      "state": "waiting", "text": "", "turn": 0, "made": time.time(), "at": time.time()})
+        self.go(i)
+        return i
+
     def add(self, path, start=False, copy=False):
         i = secrets.token_hex(6)
         write_job(i, {"id": i, "file": str(path), "name": Path(path).name, "size": os.path.getsize(path), "start": bool(start), "copy": copy,
@@ -282,6 +430,8 @@ class Desk:
             raise pp.Problem("That one is already on its way.")
         j.update(state="waiting", text="", turn=0, at=time.time())
         write_job(i, j)
+        if "update" in j:
+            return self.spawn("update3ds", j["update"], "--job", i)
         replace = replace or "project" in j
         self.spawn("send", j["file"], "--job", i, "--name", "Pocket Post Office", "--wait", "720", *(["--close"] if "project" in j else []), *(["--start"] if j["start"] else []), *([] if replace else ["--keep"]))
 
@@ -321,6 +471,7 @@ class Desk:
         ask = {"cias": "list(f.askopenfilenames(parent=r, title='Choose games to send', filetypes=[('3DS installers', '*.cia')]))",
                "cia": "[f.askopenfilename(parent=r, title='Choose the .cia the build makes', filetypes=[('3DS installers', '*.cia')])]",
                "elf": "[f.askopenfilename(parent=r, title='Choose the .elf from the build', filetypes=[('Programs with names', '*.elf')])]",
+               "azahar": "[f.askopenfilename(parent=r, title='Choose azahar.exe', filetypes=[('Azahar', 'azahar*.exe')])]",
                "folder": "[f.askdirectory(parent=r, title='Choose the folder to watch')]"}[what]
         if not self.picking.acquire(blocking=False):
             raise pp.Problem("The file chooser is already open. It may be behind this window.")
@@ -421,6 +572,15 @@ class Web(BaseHTTPRequestHandler):
             return desk.bench.games()
         elif path == "/api/allow":
             return desk.bench.allow(d["id"], d["on"])
+        elif path == "/api/update":
+            desk.update(d["do"])
+        elif path == "/api/senders":
+            desk.tools.listen(d["on"])
+        elif path == "/api/azahar":
+            p = desk.choose("azahar" if d["do"] == "find" else "cia")
+            if not p:
+                return {}
+            return desk.tools.choose_azahar(p[0]) if d["do"] == "find" else {"said": desk.tools.azahar.run(p[0])}
         elif path == "/api/pictures-folder":
             where = pp.DOWNLOADS / "game pictures"
             where.mkdir(parents=True, exist_ok=True)
@@ -439,28 +599,7 @@ class Web(BaseHTTPRequestHandler):
         name = pp.safe_name(query["name"][0])
         if not name.lower().endswith(".cia"):
             raise pp.Problem(f"{name} isn't a .cia file. Mods and saves come in a later version.")
-        OUTBOX.mkdir(parents=True, exist_ok=True)
-        if shutil.disk_usage(OUTBOX).free < size + 500e6:
-            raise pp.Problem("This PC's drive is too full to copy that here. Use Choose files instead, which needs no copy.")
-        part = OUTBOX / f"{secrets.token_hex(6)}.part"
-        try:
-            with open(part, "wb") as f:
-                left = size
-                while left:
-                    d = self.rfile.read(min(1 << 20, left))
-                    if not d:
-                        raise pp.Problem("The file didn't arrive whole.")
-                    f.write(d)
-                    left -= len(d)
-            i = secrets.token_hex(6)
-            (OUTBOX / i).mkdir()
-            os.replace(part, OUTBOX / i / name)
-        finally:
-            part.unlink(missing_ok=True)
-        write_job(i, {"id": i, "file": str(OUTBOX / i / name), "name": name, "size": size, "start": query.get("start") == ["1"], "copy": True,
-                      "state": "waiting", "text": "", "turn": 0, "made": time.time(), "at": time.time()})
-        self.desk.go(i)
-        return {"id": i}
+        return {"id": self.desk.take_in(name, size, self.rfile.read, query.get("start") == ["1"])}
 
 
 def already_open():
@@ -506,20 +645,24 @@ def window(a):
         if d.is_dir() and d.name not in kept and re.fullmatch(r"[0-9a-f]{12}", d.name):
             shutil.rmtree(d, ignore_errors=True)
     desk = Web.desk = Desk()
+    desk.key = os.environ.pop("POCKETPOST_WINDOW_KEY", "") or desk.key
     server = ThreadingHTTPServer(("127.0.0.1", a.port), Web)
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=desk.watch, daemon=True).start()
+    threading.Thread(target=desk.look_for_news, daemon=True).start()
     fd = os.open(OPEN, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump({"port": server.server_port, "key": desk.key}, f)
     url = f"http://127.0.0.1:{server.server_port}/#{desk.key}"
     try:
-        shown = None if a.quiet else show(url)
+        shown = None if a.quiet or a.stay else show(url)
         if a.quiet:
             print(url, flush=True)
         while True:                     # until the window is closed
             time.sleep(1)
+            if desk.restart:
+                return 0
             quiet = time.time() - desk.seen
             if not a.quiet and (shown and shown.poll() is not None and quiet > 8 or not shown and quiet > 180):
                 return 0
@@ -528,14 +671,20 @@ def window(a):
     finally:
         for p in list(desk.bench.projects.values()):
             p.end()
+        desk.tools.senders.stop()
         OPEN.unlink(missing_ok=True)
+        if desk.restart:                # the new version takes over this page
+            server.shutdown()
+            server.server_close()
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "window", "--stay", "--port", str(server.server_port)], env={**os.environ, "POCKETPOST_WINDOW_KEY": desk.key},
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True, **HIDDEN)
 
 
 def main(argv):
     if sys.stdout:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    ap = argparse.ArgumentParser(prog="pocketpost", usage="pocketpost [send FILE | status | queue | pause | resume | stop]", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, add_help=False)
+    ap = argparse.ArgumentParser(prog="pocketpost", usage="pocketpost [send FILE | try FILE | status | queue | pause | resume | stop]", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, add_help=False)
     ap.add_argument("-h", "--help", action="store_true")
     sub = ap.add_subparsers(dest="do")
     s = sub.add_parser("send", usage="pocketpost send FILE [--start] [--close] [--keep] [--wait MINUTES] [--name NAME]")
@@ -545,10 +694,14 @@ def main(argv):
     s.add_argument("--wait", type=int, default=60)
     s.add_argument("--name", default="A build script")
     r = sub.add_parser("resume")
-    for x in (s, r):
+    sub.add_parser("try").add_argument("file")
+    u = sub.add_parser("update3ds")
+    u.add_argument("version")
+    for x in (s, r, u):
         x.add_argument("--job", help=argparse.SUPPRESS)
     w = sub.add_parser("window")
     w.add_argument("--quiet", action="store_true", help=argparse.SUPPRESS)         # for the tests: no browser
+    w.add_argument("--stay", action="store_true", help=argparse.SUPPRESS)          # after an update: the page is already open
     w.add_argument("--port", type=int, default=0, help=argparse.SUPPRESS)
     for n in ("status", "queue", "pause", "stop"):
         sub.add_parser(n)
@@ -556,9 +709,12 @@ def main(argv):
     if a.help or not a.do:
         print(__doc__)
         return 0
-    if a.do in ("send", "resume", "window"):
-        return {"send": send, "resume": resume, "window": window}[a.do](a)
+    if a.do in ("send", "resume", "window", "update3ds"):
+        return {"send": send, "resume": resume, "window": window, "update3ds": update_3ds}[a.do](a)
     try:
+        if a.do == "try":
+            print(tools.Tools(OFFICE / "tools").azahar.run(a.file))
+            return 0
         print(pp.run({"status": "status", "queue": "show_queue", "pause": "pause_transfer", "stop": "stop_transfer"}[a.do], {}))
         return 0
     except pp.Problem as e:

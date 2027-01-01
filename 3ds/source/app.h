@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <time.h>
 
-#define APP_VERSION "0.7.1"
+#define APP_VERSION "0.8.0"
 #ifndef APP_PORT
 #define APP_PORT 4950
 #endif
@@ -29,8 +29,9 @@ typedef enum { ASK_NONE, ASK_WAITING, ASK_YES, ASK_NO } AskState;
 
 typedef enum { HELD_NO, HELD_PAUSED, HELD_LOST } Held;       // a transfer that stopped partway and can carry on. LOST: the PC went away
 
-// What came of asking GitHub for the newest version. CLOCK: this 3DS's date doesn't fit GitHub's certificate. STRANGER: it wasn't GitHub
-typedef enum { ANS_NONE, ANS_OK, ANS_MORE, ANS_OFFLINE, ANS_CLOCK, ANS_STRANGER, ANS_BUSY, ANS_ODD, ANS_BROKEN } Answer;
+// What came of asking GitHub for the newest version. CLOCK: this 3DS's date doesn't fit GitHub's certificate. STRANGER: it wasn't GitHub.
+// MISSING: that release has no such file. FORGED: it isn't signed by WillowToy, or isn't what the signature says
+typedef enum { ANS_NONE, ANS_OK, ANS_MORE, ANS_OFFLINE, ANS_CLOCK, ANS_STRANGER, ANS_BUSY, ANS_ODD, ANS_BROKEN, ANS_MISSING, ANS_FORGED } Answer;
 
 typedef struct { uint64_t id; char name[60]; Seen seen; } Game;
 
@@ -61,7 +62,9 @@ typedef struct {
     uint64_t message_at;
 
     Answer update; uint64_t update_at;      // the check for a newer version
-    char newest[16], update_steps[200]; bool newer;     // steps: how far it got, for finding faults
+    char newest[16], update_steps[200]; bool newer;      // steps: how far it got, for finding faults
+
+    bool skipped, want_update, want_skip;    // the newer version was turned down; A or B was pressed on the offer
 
     bool want_new_code, want_forget;
     uint64_t opened;            // when the start animation began, 0 = over or skipped
@@ -138,6 +141,12 @@ Answer update_ask(const char *name, const char *address, const char *port, const
 const char *update_roots(void);             // who is allowed to vouch for GitHub
 bool version_read(const char *s, int v[3]);
 int version_order(const int a[3], const int b[3]);
+typedef struct { const char *address, *port, *roots; size_t roots_n; const uint8_t *key; } Github;      // address NULL: the real one
+typedef struct { char version[16]; uint8_t cia[32]; uint32_t size; } Label;
+extern const Github GITHUB;
+bool label_read(const char *s, const uint8_t key[65], Label *out);
+Answer update_label(const Github *gh, const char *version, Label *out);
+Answer update_file(const Github *gh, const Label *l, const char *to);
 
 // ---- sha256.c ----
 void hmac_sha256(const uint8_t *key, size_t kn, const uint8_t *msg, size_t n, uint8_t out[32]);
@@ -150,6 +159,7 @@ void pake_point(const char *code, uint8_t out[32]);
 void ui_top(uint64_t now, float eye);       // eye: -1..1 for 3D, 0 for flat
 void ui_bottom(uint64_t now);
 bool ui_opening(uint64_t now);              // is the envelope still in the way?
+bool ui_offer(uint64_t now);                // is it asking whether to update?
 bool ui_games(void);                        // is the Games screen the one showing?
 
 // ---- drawing, supplied by the platform ----
