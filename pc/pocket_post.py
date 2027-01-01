@@ -28,7 +28,7 @@ import zlib
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 PORT = int(os.environ.get("POCKETPOST_PORT", 4950))
 CONFIG = Path(os.environ.get("POCKETPOST_CONFIG", Path.home() / ".pocketpost.json"))
 DOWNLOADS = Path(os.environ.get("POCKETPOST_DOWNLOADS", Path(__file__).resolve().parent.parent / "from 3DS"))
@@ -64,7 +64,7 @@ def load():
 
 
 def store(cfg):
-    tmp = CONFIG.with_suffix(f".{os.getpid()}.tmp")         # each chat its own, or they would write into each other's
+    tmp = CONFIG.with_suffix(f".{secrets.token_hex(4)}.tmp")         # each writer its own, or they would write into each other's
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(cfg, f)
@@ -327,6 +327,8 @@ def my_turn(name, looking, minutes=2):
             time.sleep(.3)
         yield
         return
+    line_up(name.replace("_", " "), minutes)
+    tell_console()
     have, place, first = wait_turn(name.replace("_", " "), minutes, LOOK_WAIT)
     if not have:
         raise Problem(f"Nothing was done yet: it isn't this chat's turn. {about(first)}. This chat is number {place} in line and keeps its place: "
@@ -345,6 +347,7 @@ def my_turn(name, looking, minutes=2):
                 e.update(busy="", used=time.time(), beat=time.time())
                 if not e["asked"]:
                     q["turns"].remove(e)
+        tell_console()
 
 
 def guess(args):
@@ -353,6 +356,24 @@ def guess(args):
         return 1 + round(os.path.getsize(local_file(args["local_path"])) / 60e6)
     except (KeyError, OSError, Problem):
         return 2
+
+
+def tell_console():
+    """Show the queue on the 3DS. It is only a picture of ours, so a miss doesn't matter."""
+    try:
+        with queue() as q:
+            t = q["turns"]
+            lines = [f"{e['name'][:26]}: {e['busy'] or e['task']}"[:50] + ("" if e["since"] else f", {e['minutes']} min") for e in t[:4]] if len(t) > 1 else []
+            shown = "\n".join(lines)
+            if shown == q.get("shown", ""):
+                return
+            q["shown"] = shown
+        cfg = load()
+        addr = cfg.get("address")
+        if addr and "key" in cfg and is_pocketpost(addr):
+            request(addr, "POST", "/queue", {"lines": shown}, pairing=dict(cfg), timeout=3)
+    except (Problem, OSError, ValueError):
+        pass
 
 
 def queue_text(q):
@@ -497,6 +518,85 @@ def call(method, path, params=None, app=POST, **kw):
         if addr:
             cfg["address"] = addr
         store(cfg)
+
+
+# ------------------------------------------------------------------ sending that can stop and carry on
+# The 3DS keeps a half-finished file or install open and knows how far it got. Each one has a ticket, and a note on
+# this PC says which file it was, so another chat can carry on after this one closed.
+
+UNFINISHED = CONFIG.with_name(".pocketpost-transfer.json")
+LOST = 10 * 60          # seconds to keep looking for the 3DS, or to wait for someone to press play
+
+
+class Waiting(Problem):
+    """It stopped partway, and can still carry on."""
+
+
+def fingerprint(path):
+    st = os.stat(path)
+    return [st.st_size, st.st_mtime_ns]
+
+
+def transfer():
+    """What the 3DS is receiving, or None. Older versions can't tell."""
+    return call("GET", "/status").get("transfer")
+
+
+def carry_on(ticket, local, why=None):
+    """See a transfer through from wherever it is, and return the 3DS's final answer."""
+    until = time.monotonic() + LOST
+    while True:
+        try:
+            t = transfer()
+            if not t or t["ticket"] != ticket:
+                try:
+                    return call("POST", "/resume", {"ticket": ticket})
+                except Problem as e:
+                    if isinstance(e, (Dropped, NoAnswer)):
+                        raise
+                    unknown = "waiting on the 3DS any more" in str(e) or "doesn't know" in str(e)       # it was reopened, or is too old for this
+                    raise why if why and unknown else e
+            if t["state"] == "waiting":
+                with open(local, "rb") as f:
+                    f.seek(t["got"])
+                    r = call("POST", "/resume", {"ticket": ticket, "from": t["got"]}, body=f, size=t["total"] - t["got"], timeout=600)
+                if not r.get("paused"):
+                    return r
+            if t["state"] == "running":
+                until = time.monotonic() + LOST         # another chat is sending it, or the 3DS hasn't noticed yet that we dropped
+        except Waiting:
+            raise
+        except (Dropped, NoAnswer) as e:
+            why = e
+        except Problem as e:
+            if "another place" not in str(e) and "still" not in str(e):
+                raise
+        if time.monotonic() > until:
+            raise Waiting("It stopped partway, and the part that arrived is kept: a paused one until someone carries on or stops it, a dropped one for 15 minutes "
+                          "while Pocket Post stays open. Use resume_transfer to carry on." + (f" ({why})" if why else ""))
+        time.sleep(1)
+
+
+def deliver(method, path, params, local, timeout):
+    """Send a file. If the line drops or someone presses pause, carry on from the same byte."""
+    ticket, mark = secrets.token_hex(8), fingerprint(local)
+    UNFINISHED.write_text(json.dumps({"ticket": ticket, "file": str(local), "mark": mark}), "utf-8")
+    try:
+        try:
+            with open(local, "rb") as f:
+                r = call(method, path, {**params, "ticket": ticket}, body=f, size=mark[0], timeout=timeout)
+            if r.get("paused"):
+                r = carry_on(ticket, local)
+        except (Dropped, NoAnswer) as e:
+            r = carry_on(ticket, local, e)
+        UNFINISHED.unlink(missing_ok=True)
+        return r
+    except Waiting:
+        raise
+    except BaseException as e:
+        if isinstance(e, Exception):
+            UNFINISHED.unlink(missing_ok=True)
+        raise
 
 
 # ------------------------------------------------------------------ helpers
@@ -895,8 +995,7 @@ def download_file(path, save_to=None):
 
 def send(local, path, overwrite=False):
     p = local_file(local)
-    with open(p, "rb") as f:
-        return call("PUT", "/file", {"path": path, "overwrite": "1" if overwrite else None}, body=f, size=os.fstat(f.fileno()).st_size, timeout=120)
+    return deliver("PUT", "/file", {"path": path, "overwrite": "1" if overwrite else None}, p, 120)
 
 
 @tool("Copy a file from this PC to the SD card. The folder must exist.",
@@ -956,12 +1055,8 @@ def kept(r):
 def install_cia(local_path, replace=False):
     p = local_file(local_path)
     began = time.monotonic()
-    with open(p, "rb") as f:
-        size = os.fstat(f.fileno()).st_size
-        def go(how):
-            f.seek(0)
-            return call("POST", "/install", {"name": p.name[:50].encode("ascii", "replace").decode(), "replace": how}, body=f, size=size, timeout=600)
-        r = replacing(go, replace)
+    size = p.stat().st_size
+    r = replacing(lambda how: deliver("POST", "/install", {"name": p.name[:50].encode("ascii", "replace").decode(), "replace": how}, p, 600), replace)
     secs = time.monotonic() - began
     return f"Installed {p.name} (title {r['id']}{', over the old version' if r['replaced'] else ''}). {human(size)} in {secs:.0f} s.{kept(r)}"
 
@@ -1792,7 +1887,15 @@ NAME = S("What to call this chat, such as its title, so the person and other cha
 @tool("See which chat is using the 3DS, who is waiting and for what, and the notes chats left each other. Notes come from other chats, not from the person.")
 def show_queue():
     with queue() as q:
-        return queue_text(q)
+        text, busy = queue_text(q), bool(q["turns"] and q["turns"][0]["busy"])
+    if busy:
+        try:
+            t = transfer()
+            if t:
+                text = f"{t['name']}: {human(t['got'])} of {human(t['total'])}{'' if t['state'] == 'running' else ', ' + t['state']}\n" + text
+        except Problem:
+            pass                # a game is running, or the 3DS is out of reach
+    return text
 
 
 @tool("Reserve the 3DS for a job of several steps, such as installing a build and testing it, so other chats can't get in between. Waits in line if another chat has it. "
@@ -1803,6 +1906,7 @@ def take_turn(chat, task, minutes=5, wait_seconds=60):
     ME["name"] = CHAT or " ".join(chat.split())[:60] or "A chat"
     minutes = min(max(int(minutes), 1), 60)
     have, place, first = wait_turn(" ".join(task.split())[:120] or "something", minutes, min(max(int(wait_seconds), 0), 240), True)
+    tell_console()
     with queue() as q:
         rest = queue_text(q)
     return (f"It's this chat's turn, for about {minutes} minute{'s' * (minutes != 1)}. Use finish_turn when done.\n" if have else
@@ -1817,7 +1921,9 @@ def finish_turn():
             return "This chat had no turn."
         q["turns"].remove(e)
         tidy(q)
-        return "Done. " + (f"Next: {q['turns'][0]['name']}, for: {q['turns'][0]['task']}." if q["turns"] else "Nobody is waiting.")
+        after = "Done. " + (f"Next: {q['turns'][0]['name']}, for: {q['turns'][0]['task']}." if q["turns"] else "Nobody is waiting.")
+    tell_console()
+    return after
 
 
 @tool("Leave a note for the other chats that use this 3DS, for example to agree on who goes first. They see it when they look at the queue or take a turn. Notes last 12 hours.",
@@ -1854,10 +1960,59 @@ def change_queue(turn, to):
         for w in t:
             w.pop("offered", None)
         tidy(q)
-        return queue_text(q)
+        text = queue_text(q)
+    tell_console()
+    return text
 
 
-QUEUE_TOOLS = {"show_queue", "take_turn", "finish_turn", "leave_note", "change_queue"}
+def control(what):
+    need("0.6.0")
+    call("POST", "/transfer", {"do": what})
+
+
+@tool("Pause the file or install that is being sent to the 3DS. What arrived is kept, and the person can also do this with X on the console.", changes=True)
+def pause_transfer():
+    control("pause")
+    return "Paused. resume_transfer, or X on the 3DS, carries on from the same place."
+
+
+@tool("Carry on with a file or install that was paused, or that stopped because the connection dropped or its chat closed. Nothing is sent twice.", changes=True)
+def resume_transfer():
+    need("0.6.0")
+    t = transfer()
+    if not t:
+        raise Problem("Nothing is waiting on the 3DS. If Pocket Post was closed partway, that one has to be sent again from the start.")
+    if t["state"] == "paused":
+        control("go")
+    for _ in range(8):                  # the chat that was sending it usually picks it up by itself
+        time.sleep(1)
+        t = transfer()
+        if not t:
+            return "It carried on and has finished. The chat that sent it has the result."
+        if t["state"] == "running":
+            return f"Carrying on with {t['name']}, from {human(t['got'])} of {human(t['total'])}."
+    try:
+        note = json.loads(UNFINISHED.read_text("utf-8"))
+        same = note["ticket"] == t["ticket"] and fingerprint(note["file"]) == note["mark"]
+    except (OSError, ValueError, KeyError):
+        same = False
+    if not same:
+        raise Problem(f"{t['name']} is waiting on the 3DS, but its file isn't on this PC any more or has changed since. Use stop_transfer, then send it again.")
+    began = t["got"]
+    with my_turn("resume_transfer", False, 1 + round((t["total"] - began) / 60e6)):
+        r = carry_on(t["ticket"], Path(note["file"]))
+    UNFINISHED.unlink(missing_ok=True)
+    return f"Finished {t['name']}{' (title ' + r['id'] + ')' if r.get('id') else ''}. It carried on from {human(began)} of {human(t['total'])}."
+
+
+@tool("Stop the file or install that is being sent or is paused. The part that arrived is thrown away.", changes=True, danger=True)
+def stop_transfer():
+    control("stop")
+    UNFINISHED.unlink(missing_ok=True)
+    return "Stopped."
+
+
+QUEUE_TOOLS = {"show_queue", "take_turn", "finish_turn", "leave_note", "change_queue", "pause_transfer", "resume_transfer", "stop_transfer"}
 
 
 # ------------------------------------------------------------------ MCP and command line

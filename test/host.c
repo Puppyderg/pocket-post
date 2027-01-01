@@ -109,6 +109,11 @@ static void scene(const char *n)
     else { strcpy(g.log[0], "Installed my-game.cia"); strcpy(g.log[1], "Received save-notes.txt"); strcpy(g.log[2], "Backed up a save"); strcpy(g.log[3], "Paired with MY-PC"); g.last_contact = t - 5000; }
     if (!strcmp(n, "asleep")) g.last_contact = t - 90000;
     if (!strcmp(n, "pair")) { g.ask = ASK_WAITING; strcpy(g.ask_name, "MY-PC"); }
+    if (!strcmp(n, "queue") || !strcmp(n, "paused") || !strcmp(n, "lost")) {
+        g.job = JOB_INSTALL; strcpy(g.job_name, "my-game.cia"); g.job_total = 48200000; g.job_done = 27500000; g.job_start = t - 21000; g.can_pause = true;
+        g.pause = n[0] == 'p'; g.held = n[0] == 'p' ? HELD_PAUSED : n[0] == 'l' ? HELD_LOST : HELD_NO;
+        g.nqueue = 3; g.queue_at = t; strcpy(g.queue[0], "Garden game: installing"); strcpy(g.queue[1], "Racing game: test a build, 5 min"); strcpy(g.queue[2], "Save backups: back up saves, 2 min");
+    }
     if (!strcmp(n, "install")) { g.job = JOB_INSTALL; strcpy(g.job_name, "my-game.cia"); g.job_total = 48200000; g.job_done = 27500000; g.job_start = t - 21000; }
     if (!strcmp(n, "done")) g.happy_at = t - 700;
     if (!strcmp(n, "oops")) g.sad_at = t - 1500;
@@ -167,7 +172,9 @@ static unsigned __stdcall presses(void *x)      // plays the person: answers pai
         Sleep(20);
         if (strcmp(last, g.code)) { strcpy(last, g.code); snprintf(p, sizeof p, "%s/code.txt", s_dir); FILE *f = fopen(p, "w"); if (f) { fputs(last, f); fclose(f); } }
         if (g.ask == ASK_WAITING) g.ask = flag("say-no") ? ASK_NO : ASK_YES;
+        if (flag("press-x") && g.can_pause && (g.pause || g.job_done > 0)) { snprintf(p, sizeof p, "%s/press-x", s_dir); remove(p); g.pause = !g.pause; }
         if (flag("press-b") && g.job != JOB_NONE && g.job_done > 0) g.cancel = true;
+        static uint64_t seen; if (g.queue_at != seen) { seen = g.queue_at; snprintf(p, sizeof p, "%s/queue.txt", s_dir); FILE *f = fopen(p, "w"); for (int i = 0; f && i < g.nqueue; i++) fprintf(f, "%s\n", g.queue[i]); if (f) fclose(f); }
         if (g.launch) { snprintf(p, sizeof p, "%s/launched.txt", s_dir); FILE *f = fopen(p, "w"); if (f) { fprintf(f, "%016llx", (unsigned long long)g.launch); fclose(f); } if (flag("swap")) { Sleep(150); g.quit = true; return 0; } g.launch = 0; }
         if (flag("quit")) { g.quit = true; return 0; }
     }

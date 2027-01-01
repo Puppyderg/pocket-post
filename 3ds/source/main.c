@@ -317,6 +317,8 @@ static void keys(void)
         pl_unlock();
     } else if (g.job != JOB_NONE) {
         if (k & KEY_B) g.cancel = true;
+        bool seal = (k & KEY_TOUCH) && t.px >= 256 && t.px < 308 && t.py >= 60 && t.py < 112;
+        if (((k & KEY_X) || seal) && g.can_pause) g.pause = !g.pause;
     } else if (ui_games()) {
         game_keys(k, t);
     } else {

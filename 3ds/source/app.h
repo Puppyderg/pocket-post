@@ -5,9 +5,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define APP_VERSION "0.5.0"
+#define APP_VERSION "0.6.0"
 #ifndef APP_PORT
 #define APP_PORT 4950
+#endif
+#ifndef APP_LISTEN
+#define APP_LISTEN INADDR_ANY      // the PC tests only listen to their own PC, so Windows has nothing to ask about
 #endif
 #define APP_TITLE_ID 0x000400000F3C3000ULL
 #define UPDATER_ID 0x000400000F3C3100ULL     // a helper that is only installed while updating
@@ -17,10 +20,13 @@
 #define MAX_PAIRS 8
 #define MAX_GAMES 400
 #define GAME_ROWS 6
+#define QUEUE_ROWS 4
 
 typedef enum { JOB_NONE, JOB_INSTALL, JOB_RECEIVE, JOB_SEND, JOB_SAVE, JOB_DELETE } JobKind;
 typedef enum { SEEN_OFF, SEEN_ON, SEEN_OTHER } Seen;         // is our screen plugin in this game? OTHER: someone else's plugin is
 typedef enum { ASK_NONE, ASK_WAITING, ASK_YES, ASK_NO } AskState;
+
+typedef enum { HELD_NO, HELD_PAUSED, HELD_LOST } Held;       // a transfer that stopped partway and can carry on. LOST: the PC went away
 
 typedef struct { uint64_t id; char name[60]; Seen seen; } Game;
 
@@ -37,6 +43,11 @@ typedef struct {
     char job_name[64];
     uint64_t job_done, job_total, job_start;
     bool cancel;                // B pressed during a transfer
+    bool can_pause, pause;      // X pressed, or the PC asked
+    Held held;
+
+    char queue[QUEUE_ROWS][64]; // whose turn it is and who is waiting, as the PC tells it
+    int nqueue; uint64_t queue_at;
 
     uint64_t last_contact;      // last accepted request, 0 = none yet
     uint64_t happy_at, sad_at;  // when something last worked or failed
@@ -125,7 +136,7 @@ bool ui_opening(uint64_t now);              // is the envelope still in the way?
 bool ui_games(void);                        // is the Games screen the one showing?
 
 // ---- drawing, supplied by the platform ----
-enum { SPR_IDLE = 0, SPR_SLEEP = 8, SPR_WAVE = 17, SPR_JOG = 25, SPR_CHEER = 33, SPR_WORRY = 41, SPR_PARCEL = 50 };
+enum { SPR_IDLE = 0, SPR_SLEEP = 8, SPR_WAVE = 17, SPR_JOG = 25, SPR_CHEER = 33, SPR_WORRY = 41, SPR_PARCEL = 50, SPR_TEA = 51, SPR_PAUSE = 59, SPR_PLAY = 60 };
 enum { AL_LEFT, AL_CENTER, AL_RIGHT };
 void gfx_rect(float x, float y, float w, float h, uint32_t rgba);   // 0xRRGGBBAA
 void gfx_sprite(int id, float x, float y, float scale);

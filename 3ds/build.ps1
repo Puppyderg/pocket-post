@@ -8,11 +8,12 @@ if (-not (Test-Path "$Dkp\devkitARM")) { throw "devkitPro was not found in $Dkp.
 $here = $PSScriptRoot; $out = "$here\build"; $raw = "$here\..\art\raw"
 New-Item -ItemType Directory -Force "$out\sprites" | Out-Null
 function Invoke-Tool([string]$exe, [string[]]$a) { & $exe @a; if ($LASTEXITCODE) { throw "$(Split-Path $exe -Leaf) failed ($LASTEXITCODE)" } }
+Remove-Item "$out\*.s", "$out\sprites\*.s" -ErrorAction SilentlyContinue       # so a step that fails can't leave an old piece behind
 $env:DEVKITPRO = $Dkp; $env:DEVKITARM = "$Dkp\devkitARM"
 
-# Sprites, in the order app.h numbers them: idle 0, sleep 8, wave 17, jog 25, cheer 33, worry 41, parcel 50
+# Sprites, in the order app.h numbers them: idle 0, sleep 8, wave 17, jog 25, cheer 33, worry 41, parcel 50, tea 51, pause 59, play 60
 $order = @(); foreach ($s in @(@('idle', 8), @('sleep', 9), @('wave', 8), @('jog', 8), @('cheer', 8), @('worry', 9))) { 0..($s[1] - 1) | ForEach-Object { $order += "$($s[0])_$_.png" } }
-$order += 'parcel.png'
+$order += 'parcel.png'; 0..7 | ForEach-Object { $order += "tea_$_.png" }; $order += 'pause.png', 'play.png'
 $scene = 0..7 | ForEach-Object { "scene_$_.png" }
 foreach ($f in $order + $scene) { Copy-Item "$raw\$f" "$out\sprites\$f" }
 Push-Location "$out\sprites"
@@ -21,7 +22,7 @@ try {
     Set-Content scene.t3s (@('--atlas -f rgba8888 -z auto') + $scene) -Encoding ascii
     foreach ($n in 'mascot', 'scene') {
         Invoke-Tool "$Dkp\tools\bin\tex3ds.exe" @('-i', "$n.t3s", '-o', "$n.t3x")
-        cmd /c "`"$Dkp\tools\bin\bin2s.exe`" $n.t3x > $n.s"; if ($LASTEXITCODE) { throw 'bin2s failed' }
+        & $env:ComSpec /c "`"$Dkp\tools\bin\bin2s.exe`" $n.t3x > $n.s"; if ($LASTEXITCODE) { throw 'bin2s failed' }
     }
 } finally { Pop-Location }
 
@@ -40,11 +41,11 @@ Invoke-Tool $gcc ($arch + @('-O2', '-Wall', '-Wextra', '-D__3DS__', "-I$Dkp\libc
 Invoke-Tool "$Dkp\tools\bin\smdhtool.exe" @('--create', 'Pocket Post Updater', 'Removes itself when it is done', 'WillowToy', "$here\..\art\icon.png", "$out\updater.smdh")
 Invoke-Tool $Makerom @('-f', 'cia', '-o', "$out\updater.cia", '-elf', "$out\updater.elf", '-rsf', "$out\updater.rsf", '-icon', "$out\updater.smdh", '-banner', "$out\banner.bin", '-target', 't', '-exefslogo')
 Push-Location $out
-try { cmd /c "`"$Dkp\tools\bin\bin2s.exe`" updater.cia > updater.s"; if ($LASTEXITCODE) { throw 'bin2s failed' } } finally { Pop-Location }
+try { & $env:ComSpec /c "`"$Dkp\tools\bin\bin2s.exe`" updater.cia > updater.s"; if ($LASTEXITCODE) { throw 'bin2s failed' } } finally { Pop-Location }
 & "$here\..\plugin\build.ps1" -Dkp $Dkp       # the screen plugin, which travels inside this one too
 Copy-Item "$here\..\plugin\build\PocketPost.3gx" "$out\plugin.bin"
 Push-Location $out
-try { cmd /c "`"$Dkp\tools\bin\bin2s.exe`" plugin.bin > plugin.s"; if ($LASTEXITCODE) { throw 'bin2s failed' } } finally { Pop-Location }
+try { & $env:ComSpec /c "`"$Dkp\tools\bin\bin2s.exe`" plugin.bin > plugin.s"; if ($LASTEXITCODE) { throw 'bin2s failed' } } finally { Pop-Location }
 Invoke-Tool $gcc ($arch + @('-c', "$out\plugin.s", '-o', "$out\plugin.o")); $objs += "$out\plugin.o"
 Invoke-Tool $gcc ($arch + @('-c', "$out\updater.s", '-o', "$out\updater.o")); $objs += "$out\updater.o"
 

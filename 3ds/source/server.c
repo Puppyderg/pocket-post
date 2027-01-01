@@ -46,6 +46,7 @@ typedef struct {
     char pair[17], count[24], sign[65];
     uint64_t length;
     bool has_length;
+    char asked[1600];           // target again, cut up
 } Req;
 
 Shared g;
@@ -53,6 +54,13 @@ static Pair s_pairs[MAX_PAIRS];
 static int s_npairs, s_wrong;
 static char s_session[33];
 static uint8_t *s_chunk, *s_next;       // one is written to the card while the other fills
+static int s_tcp = -1, s_udp = -1;      // listening
+
+// A transfer the PC gave a ticket can stop partway and carry on, even over a new connection.
+static Req *s_main;                     // the request being worked on
+static char s_ticket[17];               // empty: this one can't be picked up again
+static uint64_t s_got;                  // bytes of it that arrived
+static char s_last[17], s_answer[640]; static int s_status;     // how the last one ended, in case the PC missed our answer
 
 // ---------------------------------------------------------------- small helpers
 
@@ -103,6 +111,7 @@ static void job_begin(JobKind k, const char *name, uint64_t total)
 {
     pl_lock();
     snprintf(g.job_name, sizeof g.job_name, "%.60s", name);
+    g.pause = false; g.held = HELD_NO; g.can_pause = s_ticket[0]; s_got = 0;
     g.job_done = 0; g.job_total = total; g.job_start = pl_ms(); g.cancel = false; g.job = k;
     pl_unlock();
 }
@@ -110,7 +119,7 @@ static void job_begin(JobKind k, const char *name, uint64_t total)
 static void job_end(bool ok)
 {
     pl_lock();
-    g.job = JOB_NONE;
+    g.job = JOB_NONE; g.can_pause = g.pause = false; g.held = HELD_NO;
     if (ok) { g.happy_at = pl_ms(); g.sad_at = 0; } else { g.sad_at = pl_ms(); g.happy_at = 0; }
     pl_unlock();
 }
@@ -159,6 +168,7 @@ static int recv_some(int fd, void *buf, int n)
 static bool send_all(int fd, const void *data, size_t n)
 {
     const char *p = data;
+    if (fd < 0) return false;
     while (n) {
         int waited = 0;
         while (!wait_fd(fd, POLLOUT, 250)) if (g.quit || g.cancel || (waited += 250) >= 20000) return false;
@@ -175,6 +185,7 @@ static bool send_all(int fd, const void *data, size_t n)
 static void reply(Req *r, int status, const char *body, size_t n)
 {
     char h[160];
+    if (r == s_main && s_ticket[0] && status != 202 && n < sizeof s_answer) { strcpy(s_last, s_ticket); memcpy(s_answer, body, n); s_answer[n] = 0; s_status = status; }
     int k = snprintf(h, sizeof h, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %u\r\nConnection: close\r\n\r\n",
                      status, status < 300 ? "OK" : "Refused", (unsigned)n);
     if (send_all(r->fd, h, k)) send_all(r->fd, body, n);
@@ -248,7 +259,7 @@ static bool read_request(Req *r)
     }
     char *line = r->head, *end = strstr(line, "\r\n"); *end = 0;
     if (sscanf(line, "%7s %1599s", r->method, r->target) != 2) return false;
-    static char q[1600]; strcpy(q, r->target);
+    char *q = r->asked; strcpy(q, r->target);
     char *mark = strchr(q, '?'); if (mark) *mark++ = 0;
     r->query = mark; snprintf(r->path, sizeof r->path, "%s", q);
     for (line = end + 2; (end = strstr(line, "\r\n")) && end != line; line = end + 2) {
@@ -542,10 +553,69 @@ static void do_get(Req *r)
 typedef struct { Req *r; FILE *f; } Source;
 typedef struct { int files; uint64_t bytes; const char *why; } Tally;
 
+static bool caller(Req *r, int ms);
+static bool read_request(Req *r);
+static void answer(Req *r);
+static void hang_up(int fd);
+#define HOLD_MS (15 * 60000)        // how long an unfinished transfer waits for a PC that went away
+
+// Someone called in the middle of a transfer. True if it was the PC carrying on with it, over this new connection.
+static bool aside(Req *c)
+{
+    char t[17] = "", from[24] = "", *e;
+    if (read_request(c)) {
+        param(c, "ticket", t, sizeof t); param(c, "from", from, sizeof from);
+        if (strcmp(c->path, "/resume") || strcmp(t, s_ticket)) answer(c);
+        else if (!allowed(c)) fail(c, 401, "This PC is not paired with the 3DS.");
+        else if (g.held != HELD_LOST) fail(c, 409, g.pause ? "It is still paused." : "It is still arriving.");
+        else if (!from[0] || strtoull(from, &e, 10) != s_got || *e || !c->has_length || c->length != g.job_total - s_got) fail(c, 409, "It stopped at another place.");
+        else if (go_ahead(c)) { pl_lock(); g.last_contact = pl_ms(); pl_unlock(); return true; }
+    }
+    hang_up(c->fd);
+    return false;
+}
+
+// Paused, or the connection is gone: keep what we have and wait for more.
+static bool hold(Req *r)
+{
+    static Req c; uint64_t began = pl_ms(), since = began; bool back = false;
+    pl_lock(); g.held = g.pause ? HELD_PAUSED : HELD_LOST; pl_unlock();
+    if (g.pause) { reply(r, 202, "{\"paused\":true}", 15); hang_up(r->fd); } else if (r->fd >= 0) closesock(r->fd);
+    r->fd = -1;
+    while (!back && !g.cancel && !g.quit) {
+        if (g.pause) since = pl_ms();
+        else if (pl_ms() - since > HOLD_MS) break;
+        pl_lock(); g.held = g.pause ? HELD_PAUSED : HELD_LOST; pl_unlock();
+        if (caller(&c, 250)) back = aside(&c);
+    }
+    if (back) r->fd = c.fd;
+    pl_lock(); g.held = HELD_NO; g.job_start += pl_ms() - began; pl_unlock();      // so the speed shown leaves the wait out
+    return back;
+}
+
+static int recv_held(Req *r, void *buf, int n)
+{
+    static Req c; int waited = 0;
+    while (!g.cancel && !g.quit) {
+        int k = -1; bool quiet = false;
+        if (!g.pause && r->fd >= 0) {
+            if (caller(&c, 0)) aside(&c);
+            k = recv(r->fd, buf, n, 0);
+            if (k > 0) { s_got += k; return k; }
+            quiet = k < 0 && would_wait();
+            if (quiet && wait_fd(r->fd, POLLIN, 250)) { waited = 0; continue; }
+            if (quiet && (waited += 250) < 20000) continue;
+        }
+        waited = 0;
+        if (!hold(r)) return -1;
+    }
+    return -1;
+}
+
 static bool fill(Source *s, uint8_t *to, size_t n)
 {
     while (n) {
-        int k = s->f ? (g.cancel || g.quit ? 0 : (int)fread(to, 1, n, s->f)) : recv_some(s->r->fd, to, n > 65536 ? 65536 : (int)n);
+        int k = s->f ? (g.cancel || g.quit ? 0 : (int)fread(to, 1, n, s->f)) : s_ticket[0] ? recv_held(s->r, to, n > 65536 ? 65536 : (int)n) : recv_some(s->r->fd, to, n > 65536 ? 65536 : (int)n);
         if (k <= 0) return false;
         to += k; n -= k;
     }
@@ -598,6 +668,7 @@ static void do_put(Req *r)
     if (!out) { fail(r, 500, "The 3DS could not write to its SD card."); return; }
     setvbuf(out, NULL, _IONBF, 0);
     if (ftruncate(fileno(out), r->length)) rewind(out);          // room for all of it now, so the card isn't searched for space with every write; fine if refused
+    param(r, "ticket", s_ticket, sizeof s_ticket);
     job_begin(JOB_RECEIVE, base(rel), r->length);
     Source s = { r, NULL }; const char *why = NULL; uint64_t card = 0, began = pl_ms();
     int32_t err;
@@ -756,6 +827,7 @@ static void do_install(Req *r)
     }
     param(r, "name", name, sizeof name);
     if (!r->has_length) { fail(r, 400, "The size of the CIA is missing."); return; }
+    param(r, "ticket", s_ticket, sizeof s_ticket);
     install(r, &s, r->length, base(name));
 }
 
@@ -1108,8 +1180,13 @@ static void do_status(Req *r)
 {
     int pct; bool plug; pl_battery(&pct, &plug);
     Buf b = {0};
-    put(&b, "{\"version\":\"" APP_VERSION "\",\"battery\":%d,\"charging\":%s,\"free\":%llu,\"total\":%llu}", pct, plug ? "true" : "false",
+    put(&b, "{\"version\":\"" APP_VERSION "\",\"battery\":%d,\"charging\":%s,\"free\":%llu,\"total\":%llu", pct, plug ? "true" : "false",
         (unsigned long long)pl_free_space(), (unsigned long long)pl_total_space());
+    if (s_ticket[0] && g.job != JOB_NONE) {
+        put(&b, ",\"transfer\":{\"ticket\":\"%s\",\"name\":", s_ticket); put_str(&b, g.job_name);
+        put(&b, ",\"got\":%llu,\"total\":%llu,\"state\":\"%s\"}", (unsigned long long)s_got, (unsigned long long)g.job_total, g.pause ? "paused" : g.held == HELD_LOST ? "waiting" : "running");
+    }
+    put(&b, "}");
     reply_buf(r, &b);
 }
 
@@ -1136,12 +1213,45 @@ static void do_launch(Req *r)
 
 // ---------------------------------------------------------------- the loop
 
+static void do_transfer(Req *r)         // pause, go on or stop, from the PC
+{
+    char what[8] = ""; param(r, "do", what, sizeof what);
+    if (!s_ticket[0] || g.job == JOB_NONE || !g.can_pause) { fail(r, 409, "Nothing that can be paused is being sent to the 3DS."); return; }
+    if (!strcmp(what, "pause")) g.pause = true;
+    else if (!strcmp(what, "go")) g.pause = false;
+    else if (!strcmp(what, "stop")) g.cancel = true;
+    else { fail(r, 400, "do must be pause, go or stop."); return; }
+    Buf b = {0}; put(&b, "{\"ok\":true}");
+    reply(r, 200, b.p, b.n); free(b.p);
+}
+
+static void do_resume(Req *r)           // nothing is waiting, so the PC wants to know how it ended
+{
+    char t[17] = ""; param(r, "ticket", t, sizeof t);
+    if (t[0] && !strcmp(t, s_last)) reply(r, s_status, s_answer, strlen(s_answer));
+    else fail(r, 404, "That transfer isn't waiting on the 3DS any more.");
+}
+
+static void do_queue(Req *r)            // one line for each chat, the one whose turn it is first
+{
+    char all[QUEUE_ROWS * 64] = "", *p = all; param(r, "lines", all, sizeof all);
+    pl_lock();
+    g.nqueue = 0; g.queue_at = pl_ms();
+    while (*p && g.nqueue < QUEUE_ROWS) {
+        size_t n = strcspn(p, "\n");
+        snprintf(g.queue[g.nqueue++], sizeof g.queue[0], "%.*s", (int)(n > 62 ? 62 : n), p);
+        p += n + (p[n] == '\n');
+    }
+    pl_unlock();
+    Buf b = {0}; put(&b, "{\"ok\":true}"); reply_buf(r, &b);
+}
+
 static void hello(Buf *b)
 {
     put(b, "{\"app\":\"PocketPost\",\"version\":\"" APP_VERSION "\",\"session\":\"%s\"}", s_session);
 }
 
-static void serve(Req *r)
+static void answer(Req *r)
 {
     static const struct { const char *method, *path; void (*run)(Req *); } routes[] = {
         { "GET", "/files", do_files }, { "GET", "/search", do_search }, { "GET", "/file", do_get }, { "PUT", "/file", do_put },
@@ -1150,15 +1260,18 @@ static void serve(Req *r)
         { "POST", "/uninstall", do_uninstall }, { "POST", "/backup", do_backup }, { "POST", "/restore", do_restore },
         { "GET", "/status", do_status }, { "POST", "/message", do_message },
         { "GET", "/card", do_card }, { "POST", "/update", do_update }, { "POST", "/speed", do_speed },
-        { "GET", "/plugins", do_plugins }, { "POST", "/plugin", do_plugin } };
-    if (!read_request(r)) return;
+        { "GET", "/plugins", do_plugins }, { "POST", "/plugin", do_plugin },
+        { "POST", "/resume", do_resume }, { "POST", "/transfer", do_transfer }, { "POST", "/queue", do_queue } };
+    bool inside = r != s_main;          // another request is still being worked on, and it is using the card and the buffers
     if (!strcmp(r->path, "/hello")) { Buf b = {0}; hello(&b); reply_buf(r, &b); return; }
     if (!strcmp(r->path, "/pair") && !strcmp(r->method, "POST")) { do_pair(r); return; }
     if (!allowed(r)) { fail(r, 401, "This PC is not paired with the 3DS."); return; }
     pl_lock(); g.last_contact = pl_ms(); pl_unlock();
     for (size_t i = 0; i < sizeof routes / sizeof *routes; i++)
         if (!strcmp(r->method, routes[i].method) && !strcmp(r->path, routes[i].path)) {
-            routes[i].run(r);
+            void (*run)(Req *) = routes[i].run;
+            if (inside && run != do_status && run != do_resume && run != do_transfer && run != do_queue) { fail(r, 503, "The 3DS is in the middle of receiving %s. Wait for it, or stop it.", g.job_name); return; }
+            run(r);
             pl_lock(); g.last_contact = pl_ms(); pl_unlock();
             return;
         }
@@ -1176,7 +1289,7 @@ static int open_port(int type)
     int one = 1, fd = socket(AF_INET, type, 0);
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(APP_PORT) };
     if (fd < 0) return -1;
-    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    a.sin_addr.s_addr = htonl(APP_LISTEN);
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (char *)&one, sizeof one);
     if (type == SOCK_STREAM) {                              // connections inherit these; a refusal just means the default
         int room = 32768;
@@ -1202,50 +1315,65 @@ static void hang_up(int fd)     // let the PC read our answer even if it was sti
     closesock(fd);
 }
 
+// Keeps our ports open while the Wi-Fi comes and goes, and waits this long for somebody on the home network.
+static bool caller(Req *r, int ms)
+{
+    char ip[16] = "";
+    static uint64_t looked; static bool up;
+    if (ms || pl_ms() - looked >= 1000) {       // in the middle of a transfer, asking every time would slow it down
+        looked = pl_ms(); up = pl_net_ready(ip);
+        if (!up || (s_tcp >= 0 && strcmp(ip, g.ip))) {
+            if (s_tcp >= 0) closesock(s_tcp);
+            if (s_udp >= 0) closesock(s_udp);
+            s_tcp = s_udp = -1;
+        }
+        if (ip[0] && s_tcp < 0) { s_tcp = open_port(SOCK_STREAM); if (s_udp < 0) s_udp = open_port(SOCK_DGRAM); }
+        pl_lock(); strcpy(g.ip, ip); g.online = s_tcp >= 0; pl_unlock();
+    }
+    if (s_tcp < 0) { if (ms) pl_sleep(500); return false; }
+    struct pollfd p[2] = { { .fd = s_tcp, .events = POLLIN }, { .fd = s_udp, .events = POLLIN } };
+    int k = poll(p, s_udp >= 0 ? 2 : 1, ms);
+    if (k < 0 || (p[0].revents & (POLLERR | POLLNVAL))) { closesock(s_tcp); s_tcp = -1; if (ms) pl_sleep(300); return false; }
+    struct sockaddr_in from; socklen_t fn = sizeof from;
+    if (s_udp >= 0 && (p[1].revents & POLLIN)) {
+        char q[32] = ""; int n = recvfrom(s_udp, q, sizeof q - 1, 0, (struct sockaddr *)&from, &fn);
+        if (n == 11 && !memcmp(q, "POCKETPOST?", 11) && home_network(from.sin_addr.s_addr))
+            sendto(s_udp, "POCKETPOST!", 11, 0, (struct sockaddr *)&from, fn);
+    }
+    if (!(p[0].revents & POLLIN)) return false;
+    fn = sizeof from;
+    int fd = accept(s_tcp, (struct sockaddr *)&from, &fn);
+    if (fd < 0) { closesock(s_tcp); s_tcp = -1; return false; }
+    no_waiting(fd);
+    if (!home_network(from.sin_addr.s_addr)) { closesock(fd); return false; }
+    memset(r, 0, sizeof *r); r->fd = fd;
+    return true;
+}
+
 void server_run(void)
 {
-    static Req r; char dir[PATH_MAX_]; uint8_t rnd[16]; int tcp = -1, udp = -1;
+    static Req r; char dir[PATH_MAX_]; uint8_t rnd[16];
     s_chunk = malloc(CHUNK); s_next = malloc(CHUNK);
     snprintf(dir, sizeof dir, "%s/3ds", pl_root()); mkdir(dir, 0777);
     snprintf(dir, sizeof dir, "%s" APP_DIR, pl_root()); mkdir(dir, 0777);
     if (!s_chunk || !s_next || !pl_random(rnd, 16)) { note("Couldn't start. Please restart me."); return; }
     hex(rnd, 16, s_session);
     pairs_load(); new_code(); plugin_refresh();
+    s_main = &r;
     while (!g.quit) {
-        char ip[16] = "";
         if (g.want_games) { g.want_games = false; games_load(); }
         pl_lock(); uint64_t flip = g.want_flip; pl_unlock();
         if (flip) { game_flip(flip); pl_lock(); g.want_flip = 0; pl_unlock(); }
         if (g.want_new_code) { new_code(); g.want_new_code = false; }
         if (g.want_forget) { s_npairs = 0; note(pairs_save() ? "Forgot every paired PC" : "Couldn't update the pairings"); g.want_forget = false; }
-        if (!pl_net_ready(ip) || (tcp >= 0 && strcmp(ip, g.ip))) {
-            if (tcp >= 0) closesock(tcp);
-            if (udp >= 0) closesock(udp);
-            tcp = udp = -1;
-        }
-        if (ip[0] && tcp < 0) { tcp = open_port(SOCK_STREAM); if (udp < 0) udp = open_port(SOCK_DGRAM); }
-        pl_lock(); strcpy(g.ip, ip); g.online = tcp >= 0; pl_unlock();
-        if (tcp < 0) { pl_sleep(500); continue; }
-        struct pollfd p[2] = { { .fd = tcp, .events = POLLIN }, { .fd = udp, .events = POLLIN } };
-        int k = poll(p, udp >= 0 ? 2 : 1, 300);
-        if (k < 0 || (p[0].revents & (POLLERR | POLLNVAL))) { closesock(tcp); tcp = -1; pl_sleep(300); continue; }
-        struct sockaddr_in from; socklen_t fn = sizeof from;
-        if (udp >= 0 && (p[1].revents & POLLIN)) {
-            char q[32] = ""; int n = recvfrom(udp, q, sizeof q - 1, 0, (struct sockaddr *)&from, &fn);
-            if (n == 11 && !memcmp(q, "POCKETPOST?", 11) && home_network(from.sin_addr.s_addr))
-                sendto(udp, "POCKETPOST!", 11, 0, (struct sockaddr *)&from, fn);
-        }
-        if (p[0].revents & POLLIN) {
-            fn = sizeof from;
-            int fd = accept(tcp, (struct sockaddr *)&from, &fn);
-            if (fd < 0) { closesock(tcp); tcp = -1; continue; }
-            memset(&r, 0, sizeof r); r.fd = fd; g.cancel = false; no_waiting(fd);
-            if (home_network(from.sin_addr.s_addr)) serve(&r);
-            hang_up(fd);
-            if (s_launch) { pl_lock(); g.launch = s_launch; pl_unlock(); s_launch = 0; }
-        }
+        if (!caller(&r, 300)) continue;
+        g.cancel = false; s_ticket[0] = 0;
+        if (read_request(&r)) answer(&r);
+        s_ticket[0] = 0;
+        if (r.fd >= 0) hang_up(r.fd);
+        if (s_launch) { pl_lock(); g.launch = s_launch; pl_unlock(); s_launch = 0; }
     }
-    if (tcp >= 0) closesock(tcp);
-    if (udp >= 0) closesock(udp);
+    if (s_tcp >= 0) closesock(s_tcp);
+    if (s_udp >= 0) closesock(s_udp);
     free(s_chunk); free(s_next);
 }

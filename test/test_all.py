@@ -73,7 +73,7 @@ class T(unittest.TestCase):
         mark("quit"); cls.p.wait(10); shutil.rmtree(BOX)
 
     def tearDown(self):
-        for n in ("refuse", "no-overwrite", "no-threads", "full", "saves-broken", "press-b", "say-no", "card", "card-ds"):
+        for n in ("refuse", "no-overwrite", "no-threads", "full", "saves-broken", "press-b", "press-x", "say-no", "card", "card-ds"):
             mark(n, False)
 
     def no(self, words, fn, *a, **k):
@@ -315,6 +315,98 @@ class T(unittest.TestCase):
             pp.request("127.0.0.1", "POST", "/install", {"name": "x"}, pairing=cfg, body=Short(), size=len(d))
         pp.store(cfg); time.sleep(.5); pp.status()
         self.assertFalse(self.have(3)); self.assertFalse((DEV / "cia.tmp").exists())
+
+    def slow(self, name, tid, size=60_000_000):
+        """An install running in the background, and where its answer will be."""
+        d, out = cia(tid, size), []
+        p = self.file(name, d)
+
+        def go():
+            try: out.append(pp.install_cia(str(p)))
+            except Exception as e: out.append(e)
+        t = threading.Thread(target=go, daemon=True)
+        return d, out, t
+
+    def until(self, state):
+        for _ in range(300):
+            t = pp.transfer()
+            if t and t["state"] == state: return t
+            time.sleep(.03)
+        self.fail(f"never {state}")
+
+    def whole(self, tid, d): self.assertEqual((DEV / "titles" / f"{tid:016x}").read_bytes(), d)
+
+    def test_pause_and_carry_on(self):
+        d, out, t = self.slow("p.cia", GAME + 0x91000)
+        mark("press-x"); t.start(); at = self.until("paused")
+        self.assertTrue(0 < at["got"] < at["total"] == len(d), at)
+        self.no("in the middle of receiving p.cia", pp.list_files, "/"); self.assertIn("Battery", pp.status())
+        time.sleep(1.5); self.assertEqual(pp.transfer()["got"], at["got"]); self.assertFalse(out)
+        self.assertRegex(pp.resume_transfer(), "Carrying on|finished"); t.join(30)
+        self.assertIn("Installed p.cia", str(out)); self.whole(GAME + 0x91000, d); self.assertFalse(pp.UNFINISHED.exists()); self.assertIsNone(pp.transfer())
+
+    def test_stop_while_paused(self):
+        d, out, t = self.slow("q.cia", GAME + 0x91100)
+        mark("press-x"); t.start(); self.until("paused"); pp.stop_transfer(); t.join(30)
+        self.assertIn("Stopped on the 3DS", str(out)); self.assertFalse((DEV / "titles" / f"{GAME + 0x91100:016x}").exists()); self.assertFalse((DEV / "cia.tmp").exists())
+        self.no("Nothing is waiting", pp.resume_transfer); self.no("Nothing that can be paused", pp.pause_transfer); self.assertIn("cias", pp.list_files("/"))
+
+    def cutting(self, after):
+        real, cut = socket.create_connection, []
+
+        class Weak(socket.socket):
+            sent = 0
+            def sendall(self, b, *a):
+                self.sent += len(b)
+                if self.sent > after and len(cut) < 3:
+                    cut.append(1); self.shutdown(socket.SHUT_RDWR); raise ConnectionResetError("cut")
+                return super().sendall(b, *a)
+
+        def connect(*a, **k):
+            s = real(*a, **k); w = Weak(s.family, s.type, s.proto, fileno=s.detach()); return w
+        return real, connect, cut
+
+    def test_dropped_line_carries_on_by_itself(self):
+        d = cia(GAME + 0x91200, 40_000_000); p = self.file("w.cia", d); real, connect, cut = self.cutting(9_000_000)
+        socket.create_connection = connect
+        try: self.assertIn("Installed w.cia", pp.install_cia(str(p)))
+        finally: socket.create_connection = real
+        self.assertEqual(len(cut), 3); self.whole(GAME + 0x91200, d)
+        big = self.file("w.bin", random.Random(5).randbytes(30_000_000)); real, connect, cut = self.cutting(7_000_000)
+        socket.create_connection = connect
+        try: pp.upload_file(str(big), "/cias/w.bin")
+        finally: socket.create_connection = real
+        self.assertEqual(len(cut), 3); self.assertEqual((SD / "cias/w.bin").read_bytes(), Path(big).read_bytes())
+
+    def test_another_chat_finishes_it(self):
+        d = cia(GAME + 0x91300, 60_000_000); p = self.file("x.cia", d); mark("press-x")
+        c = subprocess.Popen([sys.executable, pp.__file__, "install_cia", f"local_path={p}"], stdout=subprocess.DEVNULL)
+        self.until("paused"); c.kill(); c.wait()
+        before = pp.QUIET; pp.QUIET = 1
+        try: self.assertIn("Finished x.cia", pp.resume_transfer())
+        finally: pp.QUIET = before
+        self.whole(GAME + 0x91300, d)
+        p2 = self.file("y.cia", cia(GAME + 0x91400, 60_000_000)); mark("press-x")
+        c = subprocess.Popen([sys.executable, pp.__file__, "install_cia", f"local_path={p2}"], stdout=subprocess.DEVNULL)
+        self.until("paused"); c.kill(); c.wait(); Path(p2).write_bytes(b"different")
+        self.no("has changed since", pp.resume_transfer); pp.stop_transfer(); time.sleep(.5); self.assertIsNone(pp.transfer())
+
+    def test_lost_answer_is_asked_for_again(self):
+        d = cia(GAME + 0x91500, 3_000_000); p = self.file("z.cia", d); real, cut = pp.Reply.json, []
+
+        def weak(r):
+            a = real(r)
+            if "id" in a and not cut: cut.append(1); raise ConnectionResetError("cut")
+            return a
+        pp.Reply.json = weak
+        try: self.assertIn("Installed z.cia", pp.install_cia(str(p))); self.assertTrue(cut)
+        finally: pp.Reply.json = real
+
+    def test_queue_shows_on_the_console(self):
+        now = time.time(); e = {"id": "a", "task": "x", "minutes": 5, "until": now + 300, "used": now, "beat": now, "live": False, "asked": True}
+        pp.QUEUE.write_text(json.dumps({"turns": [{**e, "n": 1, "name": "Racing", "since": now, "busy": "installing"}, {**e, "n": 2, "id": "b", "name": "Garden", "task": "back up", "since": 0, "busy": ""}], "notes": [], "next": 3}))
+        pp.tell_console(); time.sleep(.1); self.assertEqual((DEV / "queue.txt").read_text().split("\n"), ["Racing: installing", "Garden: back up, 5 min", ""])
+        pp.QUEUE.unlink(); pp.QUEUE.write_text(json.dumps({"turns": [], "notes": [], "next": 3, "shown": "old"})); pp.tell_console(); time.sleep(.1); self.assertEqual((DEV / "queue.txt").read_text(), ""); pp.QUEUE.unlink()
 
     def test_saves(self):
         (DEV / "titles" / self.tid(4)).touch(); d = self.save(4, main="one"); (d / "sub").mkdir(); (d / "sub/x").write_text("deep")

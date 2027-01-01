@@ -16,7 +16,7 @@
 #define GOLD   0xF6C65BFF
 #define WHITE  0xFFFFFFFF
 
-typedef enum { MOOD_IDLE, MOOD_SLEEP, MOOD_WAVE, MOOD_JOG, MOOD_CHEER, MOOD_WORRY } Mood;
+typedef enum { MOOD_IDLE, MOOD_SLEEP, MOOD_WAVE, MOOD_JOG, MOOD_CHEER, MOOD_WORRY, MOOD_TEA } Mood;
 
 // The network thread can stamp a time just after this frame read the clock, so "later than now" counts as now.
 static bool since(uint64_t now, uint64_t at, uint64_t ms) { return at && (now < at || now - at < ms); }
@@ -25,7 +25,7 @@ static Mood mood(uint64_t now)
 {
     if (g.ask == ASK_WAITING) return MOOD_WAVE;
     if (g.job == JOB_NONE && since(now, g.message_at, 5000)) return MOOD_WAVE;
-    if (g.job != JOB_NONE) return MOOD_JOG;
+    if (g.job != JOB_NONE) return g.held == HELD_NO ? MOOD_JOG : MOOD_TEA;
     if (since(now, g.sad_at, 6000) || !g.online) return MOOD_WORRY;
     if (since(now, g.happy_at, 4000)) return MOOD_CHEER;
     if (ui_games() || since(now, g.last_contact, 60000)) return MOOD_IDLE;
@@ -122,6 +122,9 @@ static void top(uint64_t now, float eye)
         f = SPR_JOG + (int)((now - from) / 90) % 8;
         snprintf(say, sizeof say, g.job == JOB_INSTALL ? "Installing. Almost like magic!" : g.job == JOB_SEND ? "Off to your PC it goes!" : g.job == JOB_SAVE ? "Careful with this one..." : g.job == JOB_DELETE ? "Tidying up!" : "Parcel coming in!");
         break;
+    case MOOD_TEA:
+        f = SPR_TEA + ((t % 30) < 16 ? t % 30 / 2 : 0);
+        snprintf(say, sizeof say, g.held == HELD_PAUSED ? "Tea break! Press X to carry on." : "Waiting for your PC to come back."); break;
     case MOOD_CHEER: f = SPR_CHEER + t % 8; snprintf(say, sizeof say, "Delivered!"); break;
     default:
         f = t < 4 ? SPR_WORRY + t : bounce(t / 2, SPR_WORRY + 4, SPR_WORRY + 8);
@@ -231,18 +234,21 @@ static void bottom(uint64_t now)
         uint64_t done = g.job_done, total = g.job_total, ms = now > g.job_start ? now - g.job_start : 0;
         float p = total ? (float)((double)done / total) : 0; if (p > 1) p = 1;
         snprintf(a, sizeof a, "%s %s", g.job == JOB_INSTALL ? "Installing" : g.job == JOB_SEND ? "Sending" : g.job == JOB_SAVE ? "Looking after" : g.job == JOB_DELETE ? "Clearing" : "Receiving", g.job_name);
-        gfx_text(a, 20, 50, .52f, INK, AL_LEFT, 280);
-        box(20, 78, 280, 14, EDGE); if (p > .04f) box(22, 80, 276 * p, 10, GOLD);
-        gfx_sprite(SPR_PARCEL, 20 + (int)(248 * p), 66, 1);
+        float w = g.can_pause ? 232 : 280;
+        gfx_text(a, 20, 50, .52f, INK, AL_LEFT, w);
+        box(20, 78, w, 14, EDGE); if (p > .04f) box(22, 80, (w - 4) * p, 10, g.held == HELD_NO ? GOLD : 0xC9B79CFF);
+        gfx_sprite(SPR_PARCEL, 20 + (int)((w - 32) * p), 66, 1);
+        if (g.can_pause) gfx_sprite(g.pause ? SPR_PLAY : SPR_PAUSE, 266, 68, 1);
         bool files = g.job == JOB_SAVE || g.job == JOB_DELETE;
         size_text(b, sizeof b, done); size_text(c, sizeof c, total);
-        if (done == total && g.job == JOB_INSTALL) snprintf(a, sizeof a, "Finishing up...");
+        if (g.held != HELD_NO) snprintf(a, sizeof a, "%s at %s of %s", g.held == HELD_PAUSED ? "Paused" : "Waiting for the PC", b, c);
+        else if (done == total && g.job == JOB_INSTALL) snprintf(a, sizeof a, "Finishing up...");
         else if (files) snprintf(a, sizeof a, "%u files", (unsigned)done);
         else snprintf(a, sizeof a, "%s of %s", b, c);
         gfx_text(a, 20, 100, .46f, SOFT, AL_LEFT, 0);
-        if (!files && ms > 1500 && done < total) {
+        if (!files && ms > 1500 && done < total && g.held == HELD_NO) {
             size_text(b, sizeof b, done * 1000 / ms); snprintf(a, sizeof a, "%s/s", b);
-            gfx_text(a, 300, 100, .46f, SOFT, AL_RIGHT, 0);
+            gfx_text(a, 20 + w, 100, .46f, SOFT, AL_RIGHT, 0);
         }
     } else if (g.message[0]) {
         note_text(g.message, 20, 50, 280);
@@ -258,7 +264,13 @@ static void bottom(uint64_t now)
     }
 
     card(8, 130, 304, 76);
-    if (!g.log[0][0]) {
+    if (g.nqueue > 1 && since(now, g.queue_at, 20 * 60000)) {       // chats taking turns
+        for (int i = 0; i < g.nqueue; i++) {
+            float y = 136 + i * 16; char d[2] = { '0' + i, 0 };
+            if (i) { box(18, y + 2, 14, 13, TEAL); gfx_text(d, 25, y + 1, .4f, WHITE, AL_CENTER, 0); } else gfx_rect(20, y + 5, 10, 6, RED);
+            gfx_text(g.queue[i], 38, y, .46f, i ? SOFT : INK, AL_LEFT, 262);
+        }
+    } else if (!g.log[0][0]) {
         gfx_text(g.pairs ? "No post yet today." : "Nothing here yet.", 160, 146, .52f, SOFT, AL_CENTER, 0);
         gfx_text(g.pairs ? "Ask Claude to send something!" : "Pair your PC to get started.", 160, 166, .48f, SOFT, AL_CENTER, 0);
     } else for (int i = 0; i < LOG_LINES; i++) if (g.log[i][0]) {
@@ -266,7 +278,8 @@ static void bottom(uint64_t now)
         gfx_text(g.log[i], 30, 136 + i * 16, .46f, i ? SOFT : INK, AL_LEFT, 270);
     }
 
-    if (g.job != JOB_NONE) gfx_text("B  Stop", 160, 215, .5f, 0xD8CBEFFF, AL_CENTER, 0);
+    if (g.job != JOB_NONE && g.can_pause) { gfx_text(g.pause ? "X  Carry on" : "X  Pause", 10, 215, .5f, 0xD8CBEFFF, AL_LEFT, 0); gfx_text("B  Stop", 310, 215, .5f, 0xD8CBEFFF, AL_RIGHT, 0); }
+    else if (g.job != JOB_NONE) gfx_text("B  Stop", 160, 215, .5f, 0xD8CBEFFF, AL_CENTER, 0);
     else if (g.ask == ASK_NONE && g.message[0]) gfx_text("A  Thanks, little panda!", 160, 215, .5f, 0xD8CBEFFF, AL_CENTER, 0);
     else if (g.ask == ASK_NONE && g.more) gfx_text("Y  Forget every paired PC", 160, 215, .5f, 0xFFD0C8FF, AL_CENTER, 0);
     else if (g.ask == ASK_NONE) {

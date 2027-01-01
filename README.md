@@ -93,6 +93,10 @@ In Git Bash, set `MSYS_NO_PATHCONV=1` first, or it rewrites paths that start wit
 
 Chats on the same PC take turns with the 3DS by themselves. Ask Claude "who is using the 3DS?" to see the queue, or ask it to move something to the front. Restart chats that were open before you updated, or they won't know about the queue. Scripts can share a chat's turn by setting `POCKETPOST_CHAT` to the same name for each command.
 
+### Pausing and dropped connections
+
+Press X on the 3DS, tap the seal, or ask Claude to pause an install or upload. It carries on from the same place. If the Wi-Fi drops, it reconnects and carries on by itself. If the chat that was sending it has closed, ask any other chat to resume it. Keep Pocket Post open, because closing it throws the unfinished part away.
+
 ## Good to know
 
 - It only works while it's open on the screen. Launching a title closes it, so you have to reopen it afterwards. Claude can bring it back if the title has *see and play* turned on or is a test build with the helper library.

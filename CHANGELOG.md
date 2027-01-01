@@ -2,6 +2,16 @@
 
 Newest first. Every version so far is a beta, tested on one New 3DS.
 
+## 0.6.0 (not released yet)
+
+**Pause, carry on, and see who's next.**
+
+- **Pause an install or upload** with X, by tapping the seal, or by asking Claude. The red panda takes a tea break until you carry on.
+- **Dropped connections carry on by themselves** from the same byte, with nothing sent twice and no extra card space. A dropped one is kept for 15 minutes, a paused one until you decide. Both need Pocket Post to stay open.
+- **The queue is on the bottom screen** while chats are waiting, so you can see what's running and what's next.
+- Tests now listen only inside the PC, so Windows Firewall doesn't ask about them.
+- The build script no longer trips over devkitPro's own `cmd`, which could leave old pieces in a build.
+
 ## 0.5.0
 
 **Taking turns.** Several Claude chats can share one 3DS without getting in each other's way.

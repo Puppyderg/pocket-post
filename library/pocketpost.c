@@ -473,12 +473,15 @@ static void save_log(void)          // so the last lines survive a crash
     if (f) { fwrite(part, 1, n, f); fclose(f); }
 }
 
+#ifndef LISTEN
+#define LISTEN INADDR_ANY
+#endif
 static int open_port(int type)
 {
     int one = 1, fd = socket(AF_INET, type, 0);
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(PORT) };
     if (fd < 0) return -1;
-    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    a.sin_addr.s_addr = htonl(LISTEN);
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (char *)&one, sizeof one);
     if (bind(fd, (struct sockaddr *)&a, sizeof a) || (type == SOCK_STREAM && listen(fd, 4))) { closesock(fd); return -1; }
     return fd;
