@@ -694,7 +694,9 @@ class Library(unittest.TestCase):
         self.assertEqual(pp.picture("top")[0], 400); self.assertIn("frozen", pp.game_log()); self.dev.joinpath("unstick").touch(); self.assertIn("open again", pp.close_game()); self.dev.joinpath("unstick").unlink()
 
     def test_update(self):
-        f = self.box / "up.cia"; f.write_bytes(cia(0x000400000F3C3000, 700_000)); self.assertIn("Pocket Post is back", pp.update_pocket_post(str(f)))
+        f = self.box / "up.cia"; f.write_bytes(cia(0x000400000F3C3000, 700_000)); was, pp.HANDOVER = pp.HANDOVER, 3
+        try: self.assertIn("Pocket Post is back", pp.update_pocket_post(str(f)))
+        finally: pp.HANDOVER = was
         self.assertEqual(self.new, f.read_bytes()); self.assertIn("Battery", pp.status())
 
 

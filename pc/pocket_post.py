@@ -902,6 +902,7 @@ def fetch_folder(path, dest):
 # ------------------------------------------------------------------ the tools
 
 STALL = 6               # seconds without a byte before asking again
+HANDOVER = 25           # seconds an updating Pocket Post may keep answering before it closes
 PATIENCE = 12           # seconds to keep knocking before saying the 3DS isn't there
 LOOK = 20               # seconds the storage report spends on each kind of looking
 BUDGET = 200            # seconds before a long job pauses and says how to carry on
@@ -1825,11 +1826,23 @@ def game_card():
 def update_pocket_post(local_path=None):
     p = local_file(local_path or Path(__file__).resolve().parent.parent / "PocketPost.cia")
     old = need("0.3.0", "This version can't update itself yet. Send the CIA with upload_file and install it with FBI this once.")
+    try:
+        before = request(load()["address"], "GET", "/hello", timeout=3).get("session")
+    except (OSError, ValueError, Problem, AttributeError, KeyError):
+        before = None
     with open(p, "rb") as f:
         call("POST", "/update", body=f, size=os.fstat(f.fileno()).st_size, timeout=180)
     SESSIONS.clear()
+    gone = time.monotonic() + HANDOVER       # from 0.9.1 it waits ten seconds before it closes, and still answers until then
+    while time.monotonic() < gone:
+        try:
+            if request(load()["address"], "GET", "/hello", timeout=3).get("session") != before:
+                break
+        except (OSError, ValueError, Problem, AttributeError, KeyError):
+            break
+        time.sleep(1)
     time.sleep(3)
-    if not wait_for(POST, 90):
+    if not wait_for(POST, 120):
         raise Problem("The new version was handed over, but Pocket Post hasn't come back. Look at the 3DS screen: it says what happened. The file is also in /3ds/PocketPost/update.cia for FBI.")
     new = call("GET", "/status")["version"]
     return f"Pocket Post is back, now version {new}." + (" That's the same version as before." if new == old["version"] else f" It was {old['version']}.")
