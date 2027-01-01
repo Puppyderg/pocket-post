@@ -19,7 +19,7 @@ extern const u8 updater_cia[], plugin_bin[]; extern const u32 updater_cia_size, 
 static LightLock s_lock;
 void pl_lock(void) { LightLock_Lock(&s_lock); }
 void pl_unlock(void) { LightLock_Unlock(&s_lock); }
-uint64_t pl_ms(void) { return osGetTime(); }
+uint64_t pl_ms(void) { return svcGetSystemTick() * 1000 / SYSCLOCK_ARM11; }    // time since the 3DS started: it never jumps when the clock is changed
 time_t pl_time(time_t *t) { return time(t); }
 void pl_sleep(int ms) { svcSleepThread(ms * 1000000LL); }
 void *pl_task(void (*run)(void *), void *arg) { return threadCreate(run, arg, 16 * 1024, 0x2F, -2, false); }
