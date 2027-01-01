@@ -1,0 +1,30 @@
+name: Beta report
+description: Something broke, or it works on a console or PC nobody has tried yet
+body:
+  - type: markdown
+    attributes:
+      value: "Reports here are public. Please leave out saves, full crash dumps, pairing files and your 3DS's address."
+  - type: dropdown
+    id: console
+    attributes:
+      label: Console
+      options: [New 3DS or New 3DS XL, New 2DS XL, Old 3DS or 3DS XL, 2DS]
+    validations: { required: true }
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      placeholder: Pocket Post 0.8.0, Luma3DS 13.3, Windows 11
+    validations: { required: true }
+  - type: dropdown
+    id: how
+    attributes:
+      label: How did you install it on the PC?
+      options: [PocketPost-Setup.exe, The zip with my own Python, git clone]
+    validations: { required: true }
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what it said. "It all works" is useful too.
+    validations: { required: true }

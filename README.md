@@ -30,44 +30,57 @@ The last picture is a recording of the demo in `web-demo/index.html`. Download t
 ## You need
 
 - A 3DS or 2DS with [custom firmware](https://3ds.hacks.guide) and FBI
-- A Windows PC on the same Wi-Fi, with [Python](https://www.python.org/downloads/) 3.9 or newer. The connector uses nothing outside Python itself. It hasn't been tried on Mac or Linux.
-- Claude Code or Claude Desktop, if you want Claude to use it
+- A Windows 10 or 11 PC (64-bit) on the same Wi-Fi. The setup program brings everything else. Mac and Linux haven't been tried.
+- Claude Code or Claude Desktop, only if you want Claude to use it
 
 ## Set it up
 
-1. Copy `PocketPost.cia` to the SD card and install it with FBI. Get it from this project's releases, or build it yourself.
-2. Download this project to the PC and keep it somewhere permanent.
-3. Add the connector to Claude, with your own path.
+**1. On the 3DS.** Get `PocketPost.cia` from [the newest release](https://github.com/Puppyderg/pocket-post/releases), copy it to the SD card and install it with FBI. Then open Pocket Post. You only need FBI this once.
 
-   Claude Code:
+**2. On the PC.** Get `PocketPost-Setup.exe` from the same page and run it.
 
-   ```
-   claude mcp add --scope user pocket-post -- python "C:\path\to\pc\pocket_post.py"
-   ```
+![The setup window](art/release/setup.png)
 
-   Claude Desktop, in `claude_desktop_config.json`:
+Windows will probably say it protected your PC, because the program isn't signed with a paid certificate. Check that you got it from this project's releases, and compare its SHA-256 with the one on the release page if you like. Then choose *More info* and *Run anyway*. It only installs for your Windows account and never asks for admin rights.
 
-   ```json
-   {
-     "mcpServers": {
-       "pocket-post": {
-         "command": "python",
-         "args": ["C:\\path\\to\\pc\\pocket_post.py"]
-       }
-     }
-   }
-   ```
+**3. Pair them.** Type the six digits from the 3DS into the window, then press A on the 3DS.
 
-4. Restart Claude and open Pocket Post on the 3DS.
-5. Tell Claude the six digits on the bottom screen, then press A on the 3DS when it asks.
+That's all. Drop a `.cia` on the window to install it.
+
+**4. Claude, if you want it.** In the **Tools** tab, press *Copy for Claude Code* and paste it into a terminal, or *Copy for Claude Desktop* and paste it into `claude_desktop_config.json`. Then restart Claude. If you already have a `mcpServers` part in that file, add only the `pocket-post` entry to it.
 
 If Windows asks about the firewall, allow private networks. If the 3DS can't be found, give Claude the address from the top right of its bottom screen. A VPN can get in the way.
 
 Pocket Post never asks for your Claude login or an API key.
 
+To remove it, use Windows' list of installed apps. Your pairing, settings and anything copied off the 3DS stay.
+
+<details>
+<summary>Without the setup program, using your own Python</summary>
+
+Install [Python](https://www.python.org/downloads/) 3.9 or newer, download this project, and keep it somewhere permanent. `Pocket Post Office.bat` opens the window. Nothing outside Python itself is needed. For Claude Code:
+
+```
+claude mcp add --scope user pocket-post -- python "C:\path\to\pc\pocket_post.py"
+```
+
+</details>
+
+### Your first build
+
+With a project that makes a `.cia`:
+
+1. In the **Projects** tab, press *Add a project*, choose its folder, and give your build command and the `.cia` it makes.
+2. Turn it on, then save a source file. It builds, installs and starts on the 3DS.
+3. Add the [helper library](library/) to your game to get its log, speed and pictures in the other tabs. No project yet? `library/example` is a small one to start from.
+
+### Tell me how it goes
+
+It has only been tried on one New 3DS. If you have another model, or something breaks, please [open a report](https://github.com/Puppyderg/pocket-post/issues/new?template=beta.yml). "It all works" helps too. Reports are public, so leave out saves and pairing files.
+
 ### Without Claude
 
-Open `Pocket Post Office.bat` for a window: drop `.cia` files on it, and pause, reorder or stop what is in line. It uses Microsoft Edge to draw the window, and only your PC can reach it.
+Open Pocket Post Office from the Start menu: drop `.cia` files on it, and pause, reorder or stop what is in line. It uses Microsoft Edge to draw the window, and only your PC can reach it.
 
 Its other tabs are for making games:
 
@@ -75,7 +88,7 @@ Its other tabs are for making games:
 - **Crashes**: the newest reports from Luma. For projects with an `.elf`, they show the function and line. That needs devkitPro and a build made with `-g`.
 - **Log and speed**: the running game's log, frames a second, and processor and graphics time, live. Needs the [helper library](library/) in the game. With only the screen plugin you get frames a second.
 - **Pictures**: what both screens show, and which games may be seen and played from the PC.
-- **Tools**: try a `.cia` in [Azahar](https://azahar-emu.org) on the PC, take games from programs that send to FBI (point them at `127.0.0.1`), and check for updates.
+- **Tools**: try a `.cia` in [Azahar](https://azahar-emu.org) on the PC, take games from programs that send to FBI (point them at `127.0.0.1`), copy what Claude needs, and check for updates.
 
 To send a build from a script or an editor:
 
@@ -83,7 +96,7 @@ To send a build from a script or an editor:
 pocketpost send game.cia --start
 ```
 
-It waits its turn, installs over the older version and starts it. Add `--close` to close this same game first if a test build of it is still running (anything unsaved in it is lost), or `--keep` to leave an installed version alone. It answers 0 when done, 1 when something went wrong, 2 for a mistyped command and 3 when `--keep` found it already installed. Use the full path to `pocketpost.bat` if it isn't on your PATH.
+It waits its turn, installs over the older version and starts it. Add `--close` to close this same game first if a test build of it is still running (anything unsaved in it is lost), or `--keep` to leave an installed version alone. It answers 0 when done, 1 when something went wrong, 2 for a mistyped command and 3 when `--keep` found it already installed. The setup program can put `pocketpost` on your PATH. Otherwise use the full path to `pocketpost.bat`.
 
 For everything else:
 
@@ -129,7 +142,8 @@ Press X on the 3DS, tap the seal, or ask Claude to pause an install or upload. I
 - From 0.3.0 it can update itself over Wi-Fi with `update_pocket_post`. A small helper app appears on the HOME Menu while that runs, then removes itself. Older versions need FBI.
 - From 0.8.0, the 3DS and Pocket Post Office each offer new versions and install one once you say yes. They only accept releases signed with the author's key, which isn't on GitHub. Files you send from your own paired PC aren't checked this way, so your own builds still install. A copy made with `git clone` is never replaced: use `git pull`.
 - Game Boy Advance Virtual Console saves can be copied off, in the console's raw format, but not put back yet. DS game cards aren't supported.
-- Files copied off the console go in `from 3DS`, which git ignores. Don't publish what's in there.
+- Files copied off the console go in `Pocket Post` in your own user folder, or in `from 3DS` if you run it from a download of this project. Don't publish what's in there.
+- The setup program includes Python 3.15. Updates from the window don't change that part, so run a newer setup program over the old one now and then.
 
 ## Build it
 
@@ -147,6 +161,15 @@ test/build/host.exe unit
 python test/test_all.py test/build/host.exe T
 python test/test_all.py test/build/host.exe Library
 python test/test_turns.py
+python test/test_office.py test/build/host.exe Office
+python test/test_signed.py test/build/host.exe
+```
+
+To make the setup program and try it as a PC without Python would:
+
+```
+python setup/build.py PocketPost-Setup.exe
+python test/test_setup.py test/build/host.exe PocketPost-Setup.exe
 ```
 
 | Folder | |
@@ -154,7 +177,8 @@ python test/test_turns.py
 | `3ds` | The console app |
 | `plugin` | The Luma plugin behind *see and play* |
 | `library` | The helper for your own games, with an example |
-| `pc` | The connector and command line |
+| `pc` | The connector, window and command line |
+| `setup` | The setup program |
 | `art` | Pictures |
 | `test` | Tests and screen previews |
 | `web-demo` | The playable demo, in one file |
@@ -167,6 +191,7 @@ The six digits choose the starting point of a Curve25519 key exchange, following
 
 - Code: MIT, see [LICENSE](LICENSE). Written with Claude.
 - Secure connections: [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) 3.6.8, used under [Apache 2.0](3ds/mbedtls/LICENSE).
+- The setup program includes [Python](https://www.python.org), under [its own licence](https://docs.python.org/3/license.html), a copy of which is installed with it.
 - Art: made with PixelLab, under [its own terms](art/LICENSE.md).
 - Built on [libctru](https://github.com/devkitPro/libctru), [citro2d](https://github.com/devkitPro/citro2d) and [citro3d](https://github.com/devkitPro/citro3d). The Curve25519 arithmetic follows [TweetNaCl](https://tweetnacl.cr.yp.to).
 - The banner's card shape comes from Wanderisle, a game by the same author.

@@ -156,6 +156,10 @@ class Computer(unittest.TestCase):
         self.assertEqual((self.room / "before-9.9.9/README.md").read_text(), "old guide")
         self.assertEqual(updates.get("9.9.9", "cia", self.room).read_bytes(), self.hub.files["PocketPost.cia"])
 
+    def test_list_for_removing(self):
+        self.hub.release("9.9.9"); (self.home / "installed.txt").write_text("PC/pocket_post.py\npython/python.exe\n"); updates.put("9.9.9", self.room, self.home)
+        self.assertEqual((self.home / "installed.txt").read_text().split(), ["PC/pocket_post.py", "python/python.exe", "pc/new.py", "README.md"])
+
     def test_dishonest(self):
         h = self.hub
         h.release("9.9.9", signer="other.pem"); self.refused("isn't signed")

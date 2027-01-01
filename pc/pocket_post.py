@@ -31,7 +31,9 @@ from urllib.parse import quote, urlencode
 VERSION = "0.8.0"
 PORT = int(os.environ.get("POCKETPOST_PORT", 4950))
 CONFIG = Path(os.environ.get("POCKETPOST_CONFIG", Path.home() / ".pocketpost.json"))
-DOWNLOADS = Path(os.environ.get("POCKETPOST_DOWNLOADS", Path(__file__).resolve().parent.parent / "from 3DS"))
+ROOT = Path(__file__).resolve().parent.parent
+INSTALLED = (ROOT / "installed.txt").is_file()      # by PocketPost-Setup.exe, so what comes off the 3DS belongs somewhere easier to find
+DOWNLOADS = Path(os.environ.get("POCKETPOST_DOWNLOADS", Path.home() / "Pocket Post" if INSTALLED else ROOT / "from 3DS"))
 SAVES = "/3ds/PocketPost-saves"
 CHUNK = 256 * 1024
 POST, GAME = "PocketPost", "PocketPostGame"       # who can answer: the app, or a test build with the helper library in it
@@ -1004,7 +1006,7 @@ def search_files(text, path="/"):
 
 
 @tool("Copy a file from the 3DS to this PC. Never replaces a PC file.",
-      {"path": S(SD), "save_to": S("Full PC path for the copy. Left out, it goes in the 'from 3DS' folder.")}, ["path"], changes=True)
+      {"path": S(SD), "save_to": S("Full PC path for the copy. Left out, it goes in the 'from 3DS' folder, or 'Pocket Post' in the person's own folder if Pocket Post was installed with its setup program.")}, ["path"], changes=True)
 def download_file(path, save_to=None):
     return f"Saved to {fetch(path, Path(save_to).expanduser()) if save_to else fetch_new(path)}"
 
@@ -1226,7 +1228,7 @@ def save_backups_to_pc(text="", keep_on_3ds=False, again=False, extra_data=False
 
 
 @tool("Put a save kept on this PC back into its game, replacing the current one. The current save is backed up on the SD card first.",
-      {"title": S(TID), "folder": S("The dated folder inside 'from 3DS/saves'")}, ["title", "folder"], changes=True, danger=True)
+      {"title": S(TID), "folder": S("The dated folder save_backups_to_pc made, full PC path")}, ["title", "folder"], changes=True, danger=True)
 def restore_save_from_pc(title, folder):
     tid, src = title_id(title), Path(folder).expanduser()
     files = sorted(p for p in src.rglob("*") if p.is_file()) if src.is_dir() else []

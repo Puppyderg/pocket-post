@@ -34,7 +34,7 @@ details{border-top:1px solid var(--line);padding-top:12px}summary{cursor:pointer
 <nav role="tablist" aria-label="Parts"><button role="tab" data-tab="queue">In line</button><button role="tab" data-tab="projects">Projects</button><button role="tab" data-tab="crashes">Crashes<span class="dot" id="crashDot" hidden title="New"></span></button><button role="tab" data-tab="speed">Log and speed</button><button role="tab" data-tab="pictures">Pictures</button><button role="tab" data-tab="tools">Tools</button></nav>
 <main>
 <div id="said" role="alert" hidden><span></span><button>OK</button></div>
-<section id="pair" hidden><h2>Pair this PC with your 3DS</h2><p>Type the six digits from the bottom screen of Pocket Post, then press A on the 3DS.</p>
+<section id="pair" hidden><h2>Pair this PC with your 3DS</h2><p>Type the six digits from the bottom screen of Pocket Post, then press A on the 3DS.</p><p><small>Is Pocket Post not on your 3DS yet? <a href="https://github.com/Puppyderg/pocket-post#set-it-up" target="_blank" rel="noreferrer">Get it here first</a>.</small></p>
 <form><input inputmode="numeric" autocomplete="off" maxlength="7" aria-label="Six-digit code" required><button class="main">Pair</button></form></section>
 <section class="card" id="newer" hidden><div class="bar"><div><h2 id="newTitle"></h2><small id="newSay"></small></div><button id="newSkip">Skip this one</button><button class="main" id="newGo">Update</button></div></section>
 <div role="tabpanel" id="queue">
@@ -71,6 +71,7 @@ details{border-top:1px solid var(--line);padding-top:12px}summary{cursor:pointer
 <div role="tabpanel" id="tools" hidden>
 <section><div class="bar"><div><h2>Azahar</h2><small id="azSay"></small></div><button id="azFind">Choose azahar.exe</button><button class="main" id="azTry">Try a .cia</button></div></section>
 <section><div class="bar"><div><h2>Programs that send to FBI</h2><small>Point them at <b>127.0.0.1</b> instead of your 3DS. Their .cia files join the line here. Only programs on this PC can connect.</small></div><label><input type="checkbox" id="fbi"> On</label></div><small id="fbiSay" role="status"></small></section>
+<section><div class="bar"><div><h2>Claude</h2><small id="clSay">Lets Claude use your 3DS too. Paste the first into a terminal, or the second into claude_desktop_config.json, then restart Claude.</small></div><button id="clCode">Copy for Claude Code</button><button id="clDesk">Copy for Claude Desktop</button></div></section>
 <section><div class="bar"><div><h2>Updates</h2><small id="verSay"></small></div><button id="verCheck">Check now</button></div><small>It asks GitHub once a day while this window is open, and always asks you before changing anything. Every update has to be signed by WillowToy.</small></section></div>
 </main>
 <script>
@@ -145,6 +146,7 @@ function drawTools(){const t=S.tools,n=S.news,N=n.newest;
  $('verSay').textContent=[`This PC has ${S.version}`+(n.console?`, and your 3DS has ${n.console}`:'')+'.',N?`The newest is ${N}.`:'',n.skipped?'You skipped it.':'',n.then?'Open Pocket Post on your 3DS to finish updating.':'',n.pc&&n.why?n.why:'',n.error].filter(Boolean).join(' ')}
 $('newGo').onclick=async e=>{const d=e.target.dataset.do;if(d=='pc'){waiting=true;$('newSay').textContent='Getting it from GitHub and checking its signature';const r=await get('/api/update',{do:d},e.target);if(r){$('newSay').textContent='Updated. This window reloads in a moment.';e.target.disabled=true}else{waiting=false;look()}}else{await get('/api/update',{do:d},e.target);look()}};
 $('newSkip').onclick=async e=>{await get('/api/update',{do:'skip'},e.target);look()};$('verCheck').onclick=async e=>{await get('/api/update',{do:'check'},e.target);look()};
+for(const[b,k]of[['clCode','code'],['clDesk','desktop']])$(b).onclick=async e=>{const b=e.target,t=b.textContent;try{await navigator.clipboard.writeText(S.tools.claude[k]);b.textContent='Copied'}catch{$('clSay').textContent=S.tools.claude[k]}setTimeout(()=>b.textContent=t,2000)};
 $('fbi').onchange=async e=>{const on=e.target.checked;e.target.disabled=true;await get('/api/senders',{on});e.target.disabled=false;look()};
 $('azFind').onclick=async e=>{await get('/api/azahar',{do:'find'},e.target);look()};$('azTry').onclick=async e=>{const d=await get('/api/azahar',{do:'try'},e.target);if(d&&d.said)$('azSay').textContent=d.said};
 // ---- crashes

@@ -7,6 +7,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -193,6 +194,13 @@ class Senders:
 
 # ------------------------------------------------------------------ the Tools tab
 
+def for_claude():
+    """What to give Claude Code and Claude Desktop, with this copy's own places in it."""
+    python, script = sys.executable.replace("pythonw.exe", "python.exe"), str(Path(__file__).with_name("pocket_post.py").resolve())
+    return {"code": f'claude mcp add --scope user pocket-post -- "{python}" "{script}"',
+            "desktop": json.dumps({"mcpServers": {"pocket-post": {"command": python, "args": [script]}}}, indent=2)}
+
+
 class Tools:
     def __init__(self, home, desk=None):        # without a window, only Azahar
         self.home, self.file, self.settings = home, home / "tools.json", {}
@@ -224,4 +232,4 @@ class Tools:
         self.set(senders=bool(on))
 
     def shown(self):
-        return {"azahar": self.azahar.path(), "senders": bool(self.senders.door), "said": self.senders.text, "port": FBI_PORT}
+        return {"azahar": self.azahar.path(), "senders": bool(self.senders.door), "said": self.senders.text, "port": FBI_PORT, "claude": for_claude()}

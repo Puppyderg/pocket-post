@@ -4,8 +4,10 @@ Newest first. Every version so far is a beta, tested on one New 3DS.
 
 ## 0.8.0 (not released yet)
 
-**Updates with one button, and more tools to work with.**
+**A setup program, updates with one button, and more tools to work with.**
 
+- **One file to install on the PC.** `PocketPost-Setup.exe` brings everything it needs, so you don't need Python or Claude. It installs without admin rights, and comes off again from Windows' list of apps.
+- **Connect Claude by copying one line** from the Tools tab.
 - **Press A to update, on the 3DS.** When there's a new version, Pocket Post offers it. B skips that version. It asks for the charger first if the battery is under 30%.
 - **Or press Update in Pocket Post Office.** It updates the PC, then the 3DS. It looks once a day while it's open, and always asks.
 - **Every update has to be signed.** The signing key isn't on GitHub, so a file swapped there is refused. So is an old version posted as a new one.

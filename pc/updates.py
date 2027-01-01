@@ -201,6 +201,14 @@ def put(version, room, home=None):
             shutil.copyfile(f, tmp)
             done.append((to, kept if had else None))
             pp.patiently(lambda: os.replace(tmp, to))
+        listed = home / "installed.txt"         # so removing Pocket Post later also removes what this update added
+        if listed.is_file():
+            names = listed.read_text("utf-8").splitlines()
+            have = {n.lower() for n in names}
+            names += [n for n in (t.relative_to(home).as_posix() for t, _ in done) if n.lower() not in have]
+            tmp = listed.with_name("installed.txt.new")
+            tmp.write_text("\n".join(names) + "\n", "utf-8")
+            pp.patiently(lambda: os.replace(tmp, listed))
     except OSError as e:
         for to, kept in reversed(done):
             to.with_name(to.name + ".new").unlink(missing_ok=True)

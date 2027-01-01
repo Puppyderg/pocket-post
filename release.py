@@ -1,6 +1,6 @@
-"""Makes a signed release in dist/: PocketPost.cia, PocketPost-PC.zip and update.txt. It uploads nothing.
+"""Makes a signed release in dist/: PocketPost-Setup.exe, PocketPost.cia, PocketPost-PC.zip and update.txt. It uploads nothing.
 usage: python release.py [folder for the files]
-Needs a clean Git folder, a fresh 3ds/build/PocketPost.cia, openssl, and the signing key in ~/.pocketpost-signing/key.pem.
+Needs what setup/build.py needs, a clean Git folder, a fresh 3ds/build/PocketPost.cia, openssl, and the signing key in ~/.pocketpost-signing/key.pem.
 The key never goes in this folder or on GitHub. Without it, no installed copy will take another update, so keep a copy somewhere safe."""
 import hashlib
 import os
@@ -13,6 +13,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "pc"))
 import updates  # noqa: E402
+sys.path.insert(0, str(HERE / "setup"))
+import build as setup  # noqa: E402
 
 KEY = Path(os.environ.get("POCKETPOST_SIGNING_KEY", Path.home() / ".pocketpost-signing/key.pem"))
 
@@ -56,6 +58,9 @@ def main(out):
     for name, d in (("PocketPost.cia", cia), ("PocketPost-PC.zip", pc), ("update.txt", label.encode("ascii"))):
         (out / name).write_bytes(d)
         print(f"{len(d):>9}  {name}")
+    exe = out / "PocketPost-Setup.exe"      # for new people. Updates only ever use the signed zip, so this isn't on the label
+    setup.build(exe, pc)
+    print(f"{exe.stat().st_size:>9}  {exe.name}\nIts SHA-256, for the release page: {hashlib.sha256(exe.read_bytes()).hexdigest()}")
     print(f"Signed {version}. The release's tag has to be v{version}.")
 
 
