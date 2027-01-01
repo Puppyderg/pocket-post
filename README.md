@@ -10,9 +10,13 @@ A red panda post office for your 3DS. It lets [Claude](https://claude.ai), or yo
 
 *Claude looking around in Wanderisle, a homebrew game, on a real New 3DS.*
 
+![Pocket Post Office, the window for your PC](art/release/office-tour.gif)
+
+*[Pocket Post Office](#without-claude), a window for your PC that works without Claude. Shown with example data.*
+
 ![Pairing, then installing a build](web-demo/demo.gif)
 
-The second picture is a recording of the demo in `web-demo/index.html`. Download that file and open it in a browser to try it. The demo is scripted and sped up, and never connects to a console.
+The last picture is a recording of the demo in `web-demo/index.html`. Download that file and open it in a browser to try it. The demo is scripted and sped up, and never connects to a console.
 
 **This is a beta.** It has only been run on one New 3DS. Back up your SD card before you use it. Restoring extra data, 3DS game card saves, game patches, the SD card copy and the debugger have only been tested on a PC so far.
 

@@ -2,39 +2,49 @@
 
 Newest first. Every version so far is a beta, tested on one New 3DS.
 
-## 0.7.1 (not released yet)
+## 0.7.1
 
-- **Closing a homebrew game from the HOME Menu no longer leaves it in memory** when the screen plugin is on for it. The next start could fail with "Couldn't set memblock size". The plugin now closes its network before the game asks the system to close it.
+**A window on your PC, pausing, and an update check.** The biggest update so far. It also holds everything from 0.6.0, 0.6.1 and 0.7.0, which were never published.
 
-## 0.7.0 (not released yet)
+![Pocket Post Office: the line, projects, log and speed, and pictures](art/release/office-tour.gif)
 
-- **Pocket Post checks for a new version when it opens.** If there is one, the red panda says so and a gold note stays on the bottom screen. It only looks: nothing is downloaded or installed.
-- **The answer has to come from GitHub.** The connection is encrypted and GitHub's certificate is checked, so a wrong or fake server is ignored. GitHub sees your internet address, as any site does, and that it's Pocket Post asking. Nothing about your 3DS is sent.
-- Asking Claude for the 3DS's status also says whether it's up to date, or why the check failed.
+*Pocket Post Office, shown with example data.*
 
-**A window on your PC, and one command for build scripts. Neither needs Claude.**
+### Pocket Post Office, for your PC
 
-- **Pocket Post Office** is a small window for Windows. Drop `.cia` files on it, or choose them, and the red panda delivers them one after another. It shows who is using the 3DS and who is waiting, Claude's chats included, and you can pause, carry on, stop, move a job up or take one out.
-- **`pocketpost send game.cia --start`** installs a build and starts it, from any build script or editor. It waits in the same line as everyone else, and its exit code says how it went.
-- Installs keep going if you close the window.
-- **Save, build, play.** Point a project at your source folder and build command. Each save builds it and starts the new build on your 3DS. It closes the last build of that game for this, never a different one.
-- **Or copy only what you changed** to a folder on the SD card, for mods.
-- **Crashes with code lines, a live log, speed graphs and pictures** each have a tab.
-- Two programs asking the 3DS something at the same moment no longer makes one of them look unpaired.
-- Measuring speed works in games that only have the screen plugin. It shows frames a second.
+It works without Claude. Open `Pocket Post Office.bat`.
 
-## 0.6.1 (not released yet)
+| Tab | What it does |
+|---|---|
+| **In line** | Drop `.cia` files and the red panda delivers them one after another. See who has the 3DS and who is next, then pause, stop, reorder or take jobs out. |
+| **Projects** | Save a file, and it builds and starts the new build on your 3DS. Or copy only the files you changed, for mods. |
+| **Crashes** | The newest crash reports, with the function and line when it has the matching build. |
+| **Log and speed** | The running game's log, and live graphs of frames a second, processor and graphics time. |
+| **Pictures** | What both screens show, and a switch for each game you allow. |
 
-- The storage report also shows how full the 3DS's own memory is. It only looks, and never changes anything there.
+- **One line for build scripts:** `pocketpost send game.cia --start` waits its turn, installs and starts a build. Its exit code says how it went.
+- **Installs keep going** if you close the window.
 
-## 0.6.0 (not released yet)
+### On the 3DS
 
-**Pause, carry on, and see who's next.**
+![The red panda has tea while an install is paused](art/release/tea-break.gif)
 
-- **Pause an install or upload** with X, by tapping the seal, or by asking Claude. The red panda takes a tea break until you carry on.
-- **Dropped connections carry on by themselves** from the same byte, with nothing sent twice and no extra card space. A dropped one is kept for 15 minutes, a paused one until you decide. Both need Pocket Post to stay open.
-- **The queue is on the bottom screen** while chats are waiting, so you can see what's running and what's next.
-- Tests now listen only inside the PC, so Windows Firewall doesn't ask about them.
+- **Pause and carry on.** Press X, tap the seal, or ask Claude. The red panda has a cup of tea until you're ready.
+- **Dropped Wi-Fi isn't the end.** An install or upload carries on from the same byte. A dropped one is kept for 15 minutes, a paused one until you decide. Pocket Post has to stay open.
+- **See who's next.** The line is on the bottom screen while others are waiting.
+- **It tells you about new versions.** Pocket Post asks GitHub when it opens. It only looks, and never downloads or installs by itself. The connection is encrypted and GitHub's certificate is checked. GitHub sees your internet address, as any site does.
+
+### For Claude
+
+- **The storage report** also shows how full the 3DS's own memory is.
+- **The status** says whether Pocket Post is up to date.
+
+### Fixed
+
+- **Homebrew closed from the HOME Menu could stay in memory** when *see and play* was on for it. The next start then failed with "Couldn't set memblock size". This was in 0.4.0 and 0.5.0.
+- Two programs asking the 3DS something at the same moment could make one look unpaired.
+- Measuring speed failed in games that only have the screen plugin. It now shows frames a second.
+- Tests listen only inside the PC, so Windows Firewall doesn't ask about them.
 - The build script no longer trips over devkitPro's own `cmd`, which could leave old pieces in a build.
 
 ## 0.5.0
