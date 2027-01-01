@@ -707,6 +707,25 @@ class Library(unittest.TestCase):
         self.no("isn't paired" if False else "is running", self.quick, pp.status); self.assertIn("recognise", self.unsigned()); pp.game_screenshot("bottom")
         self.assertIn("open again", pp.close_game()); self.assertIn("Battery", pp.status()); self.no("don't understand", pp.test_game, "x", ["hop"], title=self.TID)
 
+    def test_depth(self):
+        """A paired PC can set the 3D depth a game sees, and the real slider always gets it back."""
+        slider, live = self.dev / "slider.txt", lambda: pp.in_game("GET", "/perf")["slider"]
+        def start(): pp.launch_title(self.TID); pp.SESSIONS.clear(); self.assertTrue(pp.wait_for(pp.GAME, 10)); time.sleep(.3)
+        slider.write_text("0.2"); start()
+        self.assertIn("3D depth: 20%, from the 3D slider.", pp.game_performance(1)); self.assertNotIn("ended", pp.game_performance(1))
+        self.no("0 to 100", pp.game_3d, depth=150); self.no("0 to 100", pp.game_3d); self.no("1 to 300", pp.game_3d, depth=50, seconds=900); self.assertFalse(live()["set"])
+        t = pp.game_3d(depth=75); self.assertIn("75%, SET BY THE PC for 30 more seconds", t); self.assertIn("real slider is at 20%", t); time.sleep(.3)
+        self.assertIn("depth 0.75", pp.live_log()); self.assertIn("SET BY THE PC", pp.game_performance(1))
+        slider.write_text("0.23"); time.sleep(.3); self.assertTrue(live()["set"], "a wobble of the slider doesn't count as moving it")
+        slider.write_text("0.5"); time.sleep(.3); s = live(); self.assertEqual((s["set"], s["ended"], s["used"]), (False, "moved", 0.5)); self.assertIn("depth 0.50", pp.live_log())
+        self.assertIn("The real slider was moved", pp.game_performance(1))
+        pp.game_3d(depth=10, seconds=1); time.sleep(.3); self.assertIn("depth 0.10", pp.live_log()); time.sleep(1.2); s = live(); self.assertEqual((s["set"], s["ended"]), (False, "time"))
+        pp.game_3d(depth=0); self.assertEqual(live()["used"], 0); self.assertIn("The PC handed it back", pp.game_3d(off=True)); self.assertEqual(live()["used"], 0.5)
+        pp.game_3d(depth=100, seconds=300); pp.close_game(); slider.write_text("0"); start(); self.assertFalse(live()["set"], "a fresh start always reads the real slider"); pp.close_game()
+        (self.dev / "no-3d").touch(); start(); self.no("hasn't read the 3D slider", pp.game_3d, depth=50); self.assertNotIn("3D depth", pp.game_performance(1)); pp.close_game(); (self.dev / "no-3d").unlink()
+        self.no("3d 50", pp.test_game, "d", ["3d lots"], title=self.TID)
+        t = pp.test_game("d", ["wait 5", "3d 50", "wait 10", "expect depth 0.50", "3d off", "wait 10", "expect depth 0.00"], title=self.TID); self.assertIn("PASSED", t); self.assertIn("3D    depth set to 50%", t)
+
     def quick(self, fn):
         was, pp.PATIENCE = pp.PATIENCE, 1; pp.SESSIONS.clear()
         try: return fn()

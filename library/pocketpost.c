@@ -203,6 +203,42 @@ static void take_shot(void)
 }
 
 #ifndef PP_PLUGIN
+// The 3D slider, or the depth a paired PC has set for a while. The real slider takes over again when it is moved,
+// when the time is up, when the PC says so, and whenever the game starts: nothing here is ever saved.
+#define SLIDER_MOVED 0.06f              // more than the slider wobbles at rest (a guess until measured on a 3DS)
+static float s_3d_value, s_3d_from, s_3d_real, s_3d_used; static u64 s_3d_until; static bool s_3d_on; static int s_3d_ended; static unsigned long s_3d_reads;
+static const char *const s_3d_why[] = { "", "time", "moved", "pc" };
+
+static float slider_now(float real, bool reading)        // with s_lock held
+{
+    float out = real, moved = real - s_3d_from;
+    if (s_3d_on) {
+        if (moved > SLIDER_MOVED || moved < -SLIDER_MOVED) { s_3d_on = false; s_3d_ended = 2; }
+        else if (svcGetSystemTick() >= s_3d_until) { s_3d_on = false; s_3d_ended = 1; }
+        else out = s_3d_value;
+    }
+    s_3d_real = real; if (reading) { s_3d_used = out; s_3d_reads++; }
+    return out;
+}
+
+float pp_osGet3DSliderState(void)
+{
+    float real = osGet3DSliderState();
+    if (!s_on) return real;
+    LightLock_Lock(&s_lock);
+    float out = slider_now(real, true);
+    LightLock_Unlock(&s_lock);
+    return out;
+}
+
+static int slider_json(char *out, size_t cap)           // with s_lock held
+{
+    float real = osGet3DSliderState(); slider_now(real, false);
+    u64 now = svcGetSystemTick(); unsigned long left = s_3d_on && s_3d_until > now ? (unsigned long)((s_3d_until - now) / CPU_TICKS_PER_MSEC) : 0;
+    return snprintf(out, cap, "{\"real\":%.3f,\"used\":%.3f,\"set\":%s,\"value\":%.3f,\"left_ms\":%lu,\"ended\":\"%s\",\"reads\":%lu}",
+                    real, s_3d_on ? s_3d_value : real, s_3d_on ? "true" : "false", s_3d_value, left, s_3d_why[s_3d_ended], s_3d_reads);
+}
+
 bool pp_aptMainLoop(void)
 {
     if (!aptMainLoop()) return false;
@@ -313,16 +349,17 @@ static void do_perf(Req *r)
         v += snprintf(values + v, sizeof values - v, "%s\"%s\":%.6g", i ? "," : "", safe, x);
     }
     uint32_t frames = s_frames, still = s_last ? (uint32_t)((svcGetSystemTick() - s_last) / CPU_TICKS_PER_MSEC) : 0;
+    char slider[200]; slider_json(slider, sizeof slider);
     LightLock_Unlock(&s_lock);
     qsort(t, n, sizeof *t, by_size);
     for (uint32_t i = 0; i < n; i++) { sum += t[i]; slow += t[i] > t[n / 2] * 3 / 2; }
     #define AT(p) (n ? t[(n - 1) * (p) / 100] / 1000.0 : 0)
     struct mallinfo m = mallinfo();
     json(r, 200, "{\"frames\":%lu,\"since_frame_ms\":%lu,\"measured\":%lu,\"avg\":%.2f,\"p50\":%.2f,\"p95\":%.2f,\"p99\":%.2f,\"worst\":%.2f,\"slow\":%lu,"
-         "\"cpu_ms\":%.2f,\"gpu_ms\":%.2f,\"heap_used\":%lu,\"heap_size\":%lu,\"linear_free\":%lu,\"vram_free\":%lu,\"playing\":%s,\"values\":{%s}}",
+         "\"cpu_ms\":%.2f,\"gpu_ms\":%.2f,\"heap_used\":%lu,\"heap_size\":%lu,\"linear_free\":%lu,\"vram_free\":%lu,\"playing\":%s,\"slider\":%s,\"values\":{%s}}",
          (unsigned long)frames, (unsigned long)still, (unsigned long)n, n ? sum / n / 1000 : 0, AT(50), AT(95), AT(99), AT(100), (unsigned long)slow,
          C3D_GetProcessingTime ? C3D_GetProcessingTime() : -1.0, C3D_GetDrawingTime ? C3D_GetDrawingTime() : -1.0,
-         (unsigned long)m.uordblks, (unsigned long)envGetHeapSize(), (unsigned long)linearSpaceFree(), (unsigned long)vramSpaceFree(), s_step < s_nsteps ? "true" : "false", values);
+         (unsigned long)m.uordblks, (unsigned long)envGetHeapSize(), (unsigned long)linearSpaceFree(), (unsigned long)vramSpaceFree(), s_step < s_nsteps ? "true" : "false", slider, values);
 }
 
 #endif
@@ -374,6 +411,24 @@ static void do_play(Req *r)
     LightLock_Unlock(&s_lock);
     json(r, 200, "{\"ok\":true,\"frames\":%lu}", total);
 }
+
+#ifndef PP_PLUGIN
+// POST /3d?value=0.5&seconds=30 sets the depth the game sees; POST /3d?off=1 hands it back to the slider
+static void do_3d(Req *r)
+{
+    char v[16], secs[16] = "30", off[4], out[200], *e; bool stop = param(r, "off", off, sizeof off);
+    double value = param(r, "value", v, sizeof v) ? strtod(v, &e) : -1; param(r, "seconds", secs, sizeof secs); long s = strtol(secs, NULL, 10);
+    if (!stop && (value < 0 || value > 1 || *e || s < 1 || s > 300)) { json(r, 400, "{\"error\":\"The depth is 0 to 1 and it lasts 1 to 300 seconds.\"}"); return; }
+    LightLock_Lock(&s_lock);
+    unsigned long reads = s_3d_reads;
+    if (stop) { if (s_3d_on) { s_3d_on = false; s_3d_ended = 3; } }
+    else if (reads) { s_3d_from = osGet3DSliderState(); s_3d_value = (float)value; s_3d_until = svcGetSystemTick() + (u64)(s * 1000 * CPU_TICKS_PER_MSEC); s_3d_on = true; s_3d_ended = 0; }
+    slider_json(out, sizeof out);
+    LightLock_Unlock(&s_lock);
+    if (!stop && !reads) json(r, 409, "{\"error\":\"%s hasn't read the 3D slider through the helper library, so setting it would change nothing. Include pocketpost.h in the file that calls osGet3DSliderState.\"}", s_name);
+    else json(r, 200, "{\"ok\":true,\"slider\":%s}", out);
+}
+#endif
 
 static bool allowed(Req *r)
 {
@@ -439,6 +494,7 @@ static void serve(Req *r)
     else json(r, 404, "{\"error\":\"The plugin inside this game can't do that. It shows the screens, presses buttons and closes the game.\"}");
 #else
     else if (get && !strcmp(p, "/perf")) do_perf(r);
+    else if (post && !strcmp(p, "/3d")) do_3d(r);
     else if (post && !strcmp(p, "/play")) do_play(r);
     else if (post && !strcmp(p, "/close")) { json(r, 200, "{\"ok\":true}"); s_closing = true; }
     else json(r, 404, "{\"error\":\"%s is open on the 3DS, not Pocket Post. close_game goes back.\"}", s_name);

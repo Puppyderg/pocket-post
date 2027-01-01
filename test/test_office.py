@@ -245,6 +245,8 @@ class Bench(Office):
         c = self.until(lambda s: s["console"]["state"] == "game")["console"]; self.assertEqual((c["title"], c["name"]), (self.TID, 'Pretend "Game"'.replace('"', c["name"][8:9]) if c["name"] else c["name"]))
         # the running game
         a = self.post("/api/speed"); time.sleep(1); b = self.post("/api/speed"); self.assertGreater(b["frames"], a["frames"]); self.assertEqual(b["values"], {"speed": 2})
+        self.assertFalse(b["slider"]["set"]); self.assertIn("60%, SET BY THE PC", self.post("/api/3d", depth=60)["said"]); self.assertTrue(self.post("/api/speed")["slider"]["set"])
+        self.assertIn("handed it back", self.post("/api/3d", off=True)["said"]); self.assertFalse(self.post("/api/speed")["slider"]["set"])
         self.assertEqual(len(__import__("base64").b64decode(self.post("/api/picture", keep=False)["top"])[:8]), 8); self.assertFalse((BOX / "got/game pictures").exists())
         self.post("/api/picture", keep=True); self.assertEqual(len(list((BOX / "got/game pictures").iterdir())), 2); self.post("/api/log", live=True)
         # a broken save leaves the running game alone, and the next good one replaces it

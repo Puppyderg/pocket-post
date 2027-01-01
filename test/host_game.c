@@ -14,6 +14,7 @@
 #undef hidKeysDownRepeat
 #undef hidTouchRead
 #undef hidCircleRead
+#undef osGet3DSliderState
 
 u8 fake_linear[1 << 20]; static u64 s_id; static CRITICAL_SECTION s_cs;
 void LightLock_Lock(LightLock *l) { (void)l; EnterCriticalSection(&s_cs); }
@@ -44,6 +45,7 @@ u32 osConvertVirtToPhys(const void *p) { (void)p; return 0x20000000; }
 u32 linearSpaceFree(void) { return 1000000; } u32 vramSpaceFree(void) { return 2000000; } u32 envGetHeapSize(void) { return 3000000; }
 void hidScanInput(void) {} u32 hidKeysHeld(void) { return 0; } u32 hidKeysDown(void) { return 0; } u32 hidKeysUp(void) { return 0; } u32 hidKeysDownRepeat(void) { return 0; }
 void hidTouchRead(touchPosition *p) { p->px = p->py = 0; } void hidCircleRead(circlePosition *p) { p->dx = p->dy = 0; } void irrstCstickRead(circlePosition *p) { p->dx = p->dy = 0; }
+float osGet3DSliderState(void) { float v = 0; FILE *f = fopen("slider.txt", "r"); if (f) { if (fscanf(f, "%f", &v) != 1) v = 0; fclose(f); } return v; }     // the pretend slider: a number in a file
 struct mallinfo mallinfo(void) { return (struct mallinfo){ 12345 }; }
 void *memalign(size_t a, size_t n) { (void)a; return malloc(n); }
 
@@ -52,7 +54,7 @@ int main(int c, char **v)
     if (c < 2) return 2;
     s_id = strtoull(v[1], NULL, 16); InitializeCriticalSection(&s_cs); timeBeginPeriod(1);
     if (!pp_start("Pretend \"Game\"")) return 4;
-    int x = 180, colour = 0;
+    int x = 180, colour = 0, reads3d = GetFileAttributesA("no-3d") == INVALID_FILE_ATTRIBUTES; float depth = -1;
     while (pp_aptMainLoop()) {
         pp_hidScanInput(); touchPosition t;
         if (pp_hidKeysDown() & KEY_A) pp_log("colour %d", ++colour);
@@ -62,6 +64,7 @@ int main(int c, char **v)
         if (pp_hidKeysHeld() & KEY_DRIGHT) x++;
         if (pp_hidKeysHeld() & KEY_DLEFT) x--;
         if (pp_hidKeysHeld() & KEY_Y) { pp_log("frozen"); while (GetFileAttributesA("unstick") == INVALID_FILE_ATTRIBUTES) Sleep(20); }
+        if (reads3d) { float d = pp_osGet3DSliderState(); if (d != depth) pp_log("depth %.2f", depth = d); }
         pp_value("speed", 2);
         for (int i = 0; i < 400; i++) for (int j = 0; j < 240; j++) {      // B G R, bottom to top, column by column
             bool in = i >= x && i < x + 40 && j >= 120 && j < 160; u8 *p = fake_linear + i * 720 + j * 3;

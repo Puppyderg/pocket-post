@@ -1527,6 +1527,17 @@ def read_step(text):
         raise Problem(f"I don't understand the step '{text}'. {STEP_HELP}")
 
 
+def depth_step(text):
+    """'3d 50' sets the depth to 50%, '3d off' hands it back. Returns the percent, or None for off."""
+    w = text.lower().split()
+    try:
+        if len(w) != 2 or (w[1] != "off" and not 0 <= float(w[1]) <= 100):
+            raise ValueError
+        return None if w[1] == "off" else float(w[1])
+    except ValueError:
+        raise Problem(f"I don't understand the step '{text}'. '3d 50' sets the 3D depth to 50% of the slider, and '3d off' hands it back.")
+
+
 def in_game(method, path, params=None, **kw):
     return call(method, path, params, app=GAME, **kw)
 
@@ -1622,7 +1633,34 @@ def speed_text(p):
     out.append(f"Memory: {human(p['heap_used'])} used of a {human(p['heap_size'])} heap, {human(p['linear_free'])} graphics memory and {human(p['vram_free'])} video memory free.")
     if p["values"]:
         out.append("Watched: " + ", ".join(f"{k} = {v:g}" for k, v in p["values"].items()))
+    if p.get("slider", {}).get("reads"):
+        out.append(slider_text(p["slider"]))
     return "\n".join(out)
+
+
+SLIDER_ENDED = {"time": "Its time ran out.", "moved": "The real slider was moved, which always takes it back.", "pc": "The PC handed it back."}
+
+
+def slider_text(s):
+    """What the game's 3D depth is, and who set it."""
+    real = f"{s['real'] * 100:.0f}%"
+    if s["set"]:
+        return (f"3D depth: {s['value'] * 100:.0f}%, SET BY THE PC for {max(1, round(s['left_ms'] / 1000))} more seconds. The real slider is at {real}; "
+                "moving it takes the depth back at once.")
+    return f"3D depth: {real}, from the 3D slider." + (f" The PC's setting has ended. {SLIDER_ENDED[s['ended']]}" if s["ended"] in SLIDER_ENDED else "")
+
+
+def set_depth(depth=None, seconds=30, off=False):
+    try:
+        if off:
+            return in_game("POST", "/3d", {"off": "1"})["slider"]
+        if depth is None or not 0 <= float(depth) <= 100 or not 1 <= int(seconds) <= 300:
+            raise Problem("The depth is 0 to 100 (percent of the 3D slider) and it lasts 1 to 300 seconds. off=true hands it back to the slider.")
+        return in_game("POST", "/3d", {"value": f"{float(depth) / 100:.3f}", "seconds": str(int(seconds))})["slider"]
+    except Problem as e:
+        if "not Pocket Post" in str(e):        # a helper library from before this existed
+            raise Problem("This build's helper library is too old to set the 3D depth. Rebuild the game with the current library/pocketpost.c.")
+        raise
 
 
 def measure(seconds):
@@ -1691,6 +1729,13 @@ def game_screenshot(screen="both"):
     return out
 
 
+@tool("Set the 3D depth the running test build sees, in place of the 3D slider, for a while: to check 3D drawing or measure its cost without touching the 3DS. "
+      "It ends by itself when the time is up, when the person moves the real slider, and when the game closes. Needs the helper library in the game, and the game must read the slider through it.",
+      {"depth": N("0 to 100, as a percent of the 3D slider"), "seconds": N("How long it lasts, 1 to 300. 30 if left out"), "off": B("Hand the depth back to the real slider now")}, changes=True)
+def game_3d(depth=None, seconds=30, off=False):
+    return slider_text(set_depth(depth, seconds, off))
+
+
 @tool("Press buttons in the running game. Needs the helper library in the game, or see_and_play turned on for it.", {"steps": L(STEP_HELP)}, ["steps"], changes=True)
 def game_press(steps):
     steps = step_list(steps)
@@ -1711,14 +1756,16 @@ def close_game():
 
 
 @tool("Test a build by itself: install it, start it, play steps, take pictures and compare them with the last approved ones, then report its speed, log and any crash. "
-      "The game needs the helper library. The first run saves its pictures as the approved ones.",
+      "The game needs the helper library. The first run saves its pictures as the approved ones. A step '3d 50' sets the 3D depth to 50% of the slider from then on, and '3d off' hands it back to the real slider.",
       {"name": S("A name for this test, so its pictures are kept together"), "steps": L(STEP_HELP + " Also 'picture title-screen' takes a named picture of both screens, and 'expect some text' checks the log."),
        "local_path": S("Full PC path of the .cia to install first"), "title": S("Or the title id of one already installed"), "program": S("The build's .elf, to explain a crash"),
        "new_pictures": B("Approve this run's pictures, replacing the old ones"), "leave_open": B("Leave the game running afterwards")}, ["name", "steps"], changes=True)
 def test_game(name, steps, local_path=None, title=None, program=None, new_pictures=False, leave_open=False):
     steps, base = step_list(steps), DOWNLOADS / "tests" / safe_name(name)
     for s in steps:                     # find mistakes before touching the console
-        if not s.lower().startswith(("picture ", "expect ")):
+        if s.lower().startswith("3d "):
+            depth_step(s)
+        elif not s.lower().startswith(("picture ", "expect ")):
             read_step(s)
     if not (local_path or title):
         raise Problem("Give local_path to install a build, or title for one that's installed.")
@@ -1736,12 +1783,16 @@ def test_game(name, steps, local_path=None, title=None, program=None, new_pictur
             held = []
             for s in steps + [""]:
                 word, _, rest = s.partition(" ")
-                if s and word.lower() not in ("picture", "expect"):
+                if s and word.lower() not in ("picture", "expect", "3d"):
                     held.append(s)
                     continue
                 play(held)
                 held = []
-                if word.lower() == "expect":
+                if word.lower() == "3d":
+                    d = depth_step(s)
+                    set_depth(d, 300, d is None)
+                    out.append(f"3D    depth {'back to the slider' if d is None else f'set to {d:g}%'}")
+                elif word.lower() == "expect":
                     good = rest.lower() in live_log().lower()
                     ok &= good
                     out.append(f"{'PASS' if good else 'FAIL'}  the log says '{rest}'")

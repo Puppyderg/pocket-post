@@ -24,6 +24,7 @@ enum { KEY_A = 1, KEY_START = 8, KEY_DRIGHT = 16, KEY_DLEFT = 32, KEY_X = 1024, 
 #define KEY_CPAD_DOWN (1u << 31)
 void LightLock_Lock(LightLock *l), LightLock_Unlock(LightLock *l);
 u64 svcGetSystemTick(void), osGetTime(void);
+float osGet3DSliderState(void);
 void svcSleepThread(s64 ns);
 Result svcGetThreadPriority(s32 *p, u32 h);
 Thread threadCreate(void (*f)(void *), void *a, size_t stack, int prio, int core, bool detached);

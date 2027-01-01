@@ -378,7 +378,7 @@ class Bench:
     def speed(self):
         """Never resets the game's own counters, because a chat may be measuring too."""
         p = pp.in_game("GET", "/perf")
-        return {k: p.get(k) for k in ("frames", "since_frame_ms", "cpu_ms", "gpu_ms", "p95", "worst", "heap_used", "heap_size", "linear_free", "values")} | {"at": time.time()}
+        return {k: p.get(k) for k in ("frames", "since_frame_ms", "cpu_ms", "gpu_ms", "p95", "worst", "heap_used", "heap_size", "linear_free", "values", "slider")} | {"at": time.time()}
 
     def log(self, live):
         text = pp.live_log() if live else pp.game_log(400)

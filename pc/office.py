@@ -723,6 +723,8 @@ class Web(BaseHTTPRequestHandler):
             desk.console = desk.ask()
             players.BOOT_OPEN = bool(desk.console.get("switches", {}).get("boot"))
             return {"said": said}
+        elif path == "/api/3d":
+            return {"said": pp.game_3d(depth=d.get("depth"), off=bool(d.get("off")))}
         elif path == "/api/clock":
             said = pp.set_clock()
             desk.console = desk.ask()

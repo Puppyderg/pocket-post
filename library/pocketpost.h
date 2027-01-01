@@ -1,5 +1,5 @@
 // Pocket Post helper for your own 3DS homebrew: lets a paired PC read your game's log, measure
-// its speed, take pictures, press buttons and close it, then reopens Pocket Post for the next build.
+// its speed, take pictures, press buttons, set the 3D depth and close it, then reopens Pocket Post for the next build.
 //
 //   #include <3ds.h>
 //   #include "pocketpost.h"          after 3ds.h, in every file that reads buttons or calls aptMainLoop
@@ -29,6 +29,7 @@ u32 pp_hidKeysHeld(void), pp_hidKeysDown(void), pp_hidKeysUp(void), pp_hidKeysDo
 void pp_hidTouchRead(touchPosition *p);
 void pp_hidCircleRead(circlePosition *p);
 void pp_hidCstickRead(circlePosition *p);       // New 3DS, after irrstInit
+float pp_osGet3DSliderState(void);      // the 3D slider, or the depth a paired PC has set for a while; moving the real slider takes it back
 
 #ifdef __cplusplus
 }
@@ -44,6 +45,7 @@ void pp_hidCstickRead(circlePosition *p);       // New 3DS, after irrstInit
 #define hidCircleRead pp_hidCircleRead
 #undef hidCstickRead
 #define hidCstickRead pp_hidCstickRead
+#define osGet3DSliderState pp_osGet3DSliderState
 #endif
 
 #else

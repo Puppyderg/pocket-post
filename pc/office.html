@@ -16,7 +16,7 @@ button:hover{background:#fdeecb}button.main{background:var(--teal);border-color:
 main{flex:1;overflow-y:auto;padding:18px 20px;display:grid;gap:18px;align-content:start}
 .drop{border:2px dashed var(--teal);border-radius:14px;padding:16px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}.drop>div{flex:1 1 220px}.over .drop{background:#dff0e8;border-style:solid}
 label{display:flex;gap:8px;align-items:center;cursor:pointer}input[type=checkbox]{width:20px;height:20px;accent-color:var(--teal)}
-.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid var(--line)}.row:last-child{border:0}#swBox.open{outline:3px solid var(--red);outline-offset:6px;border-radius:6px}.row>div:first-child{flex:1 1 260px}.row b{overflow-wrap:anywhere}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 0;border-bottom:1px solid var(--line)}.row:last-child{border:0}#d3{margin-top:10px;gap:10px;flex-wrap:wrap}#d3.open{outline:3px solid var(--red);outline-offset:4px;border-radius:6px}#swBox.open{outline:3px solid var(--red);outline-offset:6px;border-radius:6px}.row>div:first-child{flex:1 1 260px}.row b{overflow-wrap:anywhere}
 .prog{height:12px;border-radius:9px;background:var(--line);overflow:hidden;margin:6px 0}.prog i{display:block;height:100%;background:var(--gold)}.held .prog i{background:#b9a98b}
 section h2+div:empty{display:none}#said{background:#fbdcd6;border-radius:10px;padding:10px 14px;display:flex;gap:10px;align-items:center}#said span{flex:1;overflow-wrap:anywhere}
 #pair{background:#fff;border-radius:14px;padding:16px}#pair form{display:flex;gap:10px;margin-top:10px;flex-wrap:wrap}#pair input{width:150px;font-size:20px;letter-spacing:3px;border:2px solid var(--line);border-radius:10px;padding:6px 10px}
@@ -81,7 +81,9 @@ details{border-top:1px solid var(--line);padding-top:12px}summary{cursor:pointer
 <div role="tabpanel" id="speed" hidden>
 <section class="charts" id="charts" hidden><div class="card"><div class="bar"><h3>Frames a second</h3><b id="fpsNow"></b></div><div class="chart" id="cFps"></div></div>
 <div class="card" id="msCard"><div class="bar"><h3>Time for one frame, in ms</h3><span class="legend"><span><i style="background:#2a78d6"></i>Processor</span><span><i style="background:#d0632a"></i>Graphics</span></span></div><div class="chart" id="cMs"></div></div>
-<small id="facts2"></small><details><summary>Numbers</summary><table id="nums"></table></details></section>
+<small id="facts2"></small>
+<div class="bar" id="d3" hidden><div><h3>3D depth</h3><small id="d3Say"></small></div><label>Depth <input type="range" id="d3v" min="0" max="100" step="5" value="50"> <b id="d3n">50%</b></label><button id="d3Set">Set for 30 seconds</button><button id="d3Off">Use the slider</button></div>
+<details><summary>Numbers</summary><table id="nums"></table></details></section>
 <section><div class="bar"><div><h2>Log</h2><small id="logWhere">Only games with the Pocket Post helper library keep a log.</small></div><button id="logAgain">Get the last log</button></div><pre id="log" tabindex="0"></pre></section></div>
 <div role="tabpanel" id="pictures" hidden>
 <section><div class="bar"><div><h2>What the 3DS shows</h2><small id="picSay">Start a game that is turned on below, or a test build.</small></div><label><input type="checkbox" id="watch"> Keep looking</label><button class="main" id="snap">Take pictures</button><button id="picFolder">Open folder</button></div></section>
@@ -204,10 +206,17 @@ async function live(){if(busy||!S)return;const on=S.console.state=='game';busy=t
    $('charts').hidden=false;$('fpsNow').textContent=n.fps.toFixed(1);line($('cFps'),[{k:'fps',n:'frames a second',c:'#2a78d6'}],nice(Math.max(...pts.map(p=>p.fps))*.98),'Frames a second');
    const ms=pts.some(p=>p.cpu!=null);$('msCard').hidden=!ms;if(ms)line($('cMs'),[{k:'cpu',n:'ms processor',c:'#2a78d6'},{k:'gpu',n:'ms graphics',c:'#d0632a'}],nice(Math.max(...pts.map(p=>Math.max(p.cpu||0,p.gpu||0)))),'Time for one frame');
    $('facts2').textContent=p.p95==null?'This game only has the screen plugin, so frames a second is all it can say.':[`95% of frames within ${p.p95} ms, slowest ${p.worst} ms`,`memory ${size(p.heap_used)} of ${size(p.heap_size)}`,`${size(p.linear_free)} graphics memory free`,...Object.entries(p.values||{}).map(([k,v])=>`${k} ${v}`)].join(' · ');
+   draw3d(p.slider);
    $('nums').innerHTML='<tr><th>Seconds ago</th><th>Frames a second</th><th>Processor ms</th><th>Graphics ms</th></tr>'+pts.slice(-10).reverse().map(q=>`<tr><td>${Math.round(n.at-q.at)}</td><td>${q.fps.toFixed(1)}</td><td>${q.cpu==null?'-':q.cpu.toFixed(1)}</td><td>${q.gpu==null?'-':q.gpu.toFixed(1)}</td></tr>`).join('')}was=p;
   if(beat++%2==0)showLog(await ask('/api/log',{live:true}),'Live')}
  if(tab=='pictures'&&$('watch').checked)await pictures(false)
 }catch(e){if(!/running|find the 3DS|dropped|recognise/.test(e.message)&&tab=='speed')$('logWhere').textContent=e.message}finally{busy=false}}
+const D3END={time:'Its time ran out.',moved:'The real slider was moved, which always takes it back.',pc:'Handed back from the PC.'};
+function draw3d(s){const on=!!(s&&s.reads);$('d3').hidden=!on;if(!on)return;const pc=n=>Math.round(n*100)+'%';$('d3').classList.toggle('open',s.set);$('d3Off').disabled=!s.set;
+ $('d3Say').textContent=s.set?`Set from this PC to ${pc(s.value)} for ${Math.max(1,Math.round(s.left_ms/1000))} more seconds. The real slider is at ${pc(s.real)}. Moving it takes the depth back at once.`:`The game sees the real slider, at ${pc(s.real)}.`+(D3END[s.ended]?' '+D3END[s.ended]:'')}
+$('d3v').oninput=()=>$('d3n').textContent=$('d3v').value+'%';
+$('d3Set').onclick=async()=>{try{await ask('/api/3d',{depth:+$('d3v').value})}catch(e){$('d3Say').textContent=e.message}};
+$('d3Off').onclick=async()=>{try{await ask('/api/3d',{off:true})}catch(e){$('d3Say').textContent=e.message}};
 function showLog(d,where){const l=$('log'),end=l.scrollHeight-l.scrollTop-l.clientHeight<30,t=d.lines.join('\n');$('logWhere').textContent=d.where||where;if(l.textContent!=t){l.textContent=t;if(end)l.scrollTop=l.scrollHeight}}
 setInterval(live,1000);
 $('logAgain').onclick=async e=>{const d=await get('/api/log',{live:S.console.state=='game'},e.target);if(d){html.logWhere=d.where;showLog(d,'Live')}};
