@@ -1178,10 +1178,12 @@ static void do_plugin(Req *r)
 
 static void do_status(Req *r)
 {
+    static const char *const answers[] = { "waiting", "ok", "offline", "offline", "clock", "stranger", "busy", "odd", "broken" };
     int pct; bool plug; pl_battery(&pct, &plug);
     Buf b = {0};
     put(&b, "{\"version\":\"" APP_VERSION "\",\"battery\":%d,\"charging\":%s,\"free\":%llu,\"total\":%llu", pct, plug ? "true" : "false",
         (unsigned long long)pl_free_space(), (unsigned long long)pl_total_space());
+    put(&b, ",\"update_check\":\"%s\",\"newest\":\"%s\",\"newer\":%s", answers[g.update], g.newest, g.newer ? "true" : "false");
     if (s_ticket[0] && g.job != JOB_NONE) {
         put(&b, ",\"transfer\":{\"ticket\":\"%s\",\"name\":", s_ticket); put_str(&b, g.job_name);
         put(&b, ",\"got\":%llu,\"total\":%llu,\"state\":\"%s\"}", (unsigned long long)s_got, (unsigned long long)g.job_total, g.pause ? "paused" : g.held == HELD_LOST ? "waiting" : "running");

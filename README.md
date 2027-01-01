@@ -143,6 +143,7 @@ The six digits choose the starting point of a Curve25519 key exchange, following
 ## Credits and licence
 
 - Code: MIT, see [LICENSE](LICENSE). Written with Claude.
+- Secure connections: [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) 3.6.8, used under [Apache 2.0](3ds/mbedtls/LICENSE).
 - Art: made with PixelLab, under [its own terms](art/LICENSE.md).
 - Built on [libctru](https://github.com/devkitPro/libctru), [citro2d](https://github.com/devkitPro/citro2d) and [citro3d](https://github.com/devkitPro/citro3d). The Curve25519 arithmetic follows [TweetNaCl](https://tweetnacl.cr.yp.to).
 - The banner's card shape comes from Wanderisle, a game by the same author.

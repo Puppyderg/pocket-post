@@ -153,6 +153,7 @@ static void top(uint64_t now, float eye)
         float p = fmodf(now / 2600.0f + i / 3.0f, 1.0f);
         gfx_text("z", mx + 98 + p * 34 + sinf(p * 9) * 4 + eye * 3, 84 - p * 50, .45f + p * .35f, 0xFFFFFF00 | (int)((1 - p) * 230), AL_LEFT, 0);
     }
+    if ((m == MOOD_IDLE || m == MOOD_SLEEP) && in >= HOME_AT && g.update == ANS_OK && since(now, g.update_at, 6000)) snprintf(say, sizeof say, g.newer ? "Ooh, there's a newer me!" : "I'm the newest version!");
     if (say[0]) {
         float w = 240, x = 142 + eye * 3, y = 14 + ((now / 500) % 2) * 2;
         box(x - 2, y - 2, w + 4, 38, INK); box(x, y, w, 34, PAPER);
@@ -173,6 +174,13 @@ static void button(float x, float y, float w, const char *key, const char *what,
     box(x, y + 2, w, 28, 0x00000040); box(x, y, w, 28, c);
     box(x + 5, y + 4, 20, 20, PAPER); gfx_text(key, x + 15, y + 5, .55f, INK, AL_CENTER, 18);
     gfx_text(what, x + 31, y + 5, .55f, WHITE, AL_LEFT, w - 36);
+}
+
+static bool update_strip(float y)       // a newer version is out
+{
+    char a[64]; if (!g.newer) return false;
+    box(14, y, 292, 18, GOLD); snprintf(a, sizeof a, "Version %s is out on GitHub!", g.newest);
+    gfx_text(a, 160, y + 2, .45f, INK, AL_CENTER, 280); return true;
 }
 
 static void note_text(const char *s, float x, float y, float w)     // wraps by letters, up to four lines
@@ -271,9 +279,10 @@ static void bottom(uint64_t now)
             gfx_text(g.queue[i], 38, y, .46f, i ? SOFT : INK, AL_LEFT, 262);
         }
     } else if (!g.log[0][0]) {
+        update_strip(185);
         gfx_text(g.pairs ? "No post yet today." : "Nothing here yet.", 160, 146, .52f, SOFT, AL_CENTER, 0);
         gfx_text(g.pairs ? "Ask Claude to send something!" : "Pair your PC to get started.", 160, 166, .48f, SOFT, AL_CENTER, 0);
-    } else for (int i = 0; i < LOG_LINES; i++) if (g.log[i][0]) {
+    } else for (int i = 0, n = LOG_LINES - update_strip(185); i < n; i++) if (g.log[i][0]) {
         gfx_rect(20, 142 + i * 16, 4, 4, i ? EDGE : RED);
         gfx_text(g.log[i], 30, 136 + i * 16, .46f, i ? SOFT : INK, AL_LEFT, 270);
     }

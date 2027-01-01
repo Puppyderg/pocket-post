@@ -19,6 +19,8 @@ static CRITICAL_SECTION s_cs; static char s_dir[400], s_root[440]; static uint64
 void pl_lock(void) { EnterCriticalSection(&s_cs); }
 void pl_unlock(void) { LeaveCriticalSection(&s_cs); }
 uint64_t pl_ms(void) { return s_clock ? s_clock : GetTickCount64() + 100000; }
+static long s_days;
+time_t pl_time(time_t *t) { time_t n = time(NULL) + s_days * 86400; if (t) *t = n; return n; }
 void pl_sleep(int ms) { Sleep(ms); }
 bool pl_random(void *o, size_t n) { return SystemFunction036(o, n); }
 const char *pl_root(void) { return s_root; }
@@ -126,6 +128,8 @@ static void scene(const char *n)
         for (int i = 0; i < 8; i++) { g.games[i].id = i + 1; strcpy(g.games[i].name, names[i]); g.games[i].seen = i == 0 || i == 2 ? SEEN_ON : i == 3 ? SEEN_OTHER : SEEN_OFF; }
     }
     if (!strncmp(n, "start", 5)) g.opened = t - atoi(n + 5);
+    if (!strcmp(n, "update")) { g.update = ANS_OK; g.newer = true; g.update_at = t - 900; strcpy(g.newest, "0.8.0"); }
+    if (!strcmp(n, "newest")) { g.update = ANS_OK; g.update_at = t - 900; strcpy(g.newest, APP_VERSION); }
     if (!strcmp(n, "more")) g.more = true;
     if (!strcmp(n, "race")) g.last_contact = t + 5;       // stamped just after the frame read the clock
     if (!strcmp(n, "nowifi")) { g.online = false; g.ip[0] = 0; }
@@ -156,6 +160,10 @@ static int unit(void)
     ck(x25519(m, k, u) && !memcmp(m, v, 32), "x25519");
     memset(u, 0, 32); ck(!x25519(m, k, u), "useless point refused");
     for (int i = 0; i < 200; i++) { char c[8]; snprintf(c, 8, "%06d", i * 4999); pake_point(c, m); printf(on ? "point %s " : "", c); for (int q = 0; q < 32; q++) printf("%02x", m[q]); puts(""); }
+    int a[3], b[3];                                                // version numbers
+    static const char *const odd[] = { "", "v", "1", "1.2", "1.2.", "1.2.3.4", "1.2.3-beta", "a.b.c", "1..2", " 1.2.3", "999999.0.0", "-1.0.0" };
+    for (size_t i = 0; i < sizeof odd / sizeof *odd; i++) ck(!version_read(odd[i], a), odd[i]);
+    ck(version_read("v0.10.0", a) && version_read("0.9.9", b) && version_order(a, b) > 0 && version_order(b, a) < 0 && !version_order(a, a), "version order");
     srand(1); static uint8_t junk[0x8000]; uint64_t id;             // damaged files must be refused, never crash
     for (int k = 0; k < 20000; k++) {
         for (int i = 0; i < 64; i++) junk[i] = rand();
@@ -186,6 +194,13 @@ int main(int c, char **v)
 {
     InitializeCriticalSection(&s_cs);
     if (c > 1 && !strcmp(v[1], "unit")) return unit();
+    if (c > 6 && !strcmp(v[1], "ask")) {        // ask <name> <address> <port> <file of authorities, or - for the real ones> <days to shift the date by>
+        static char pem[65536]; const char *roots = update_roots(); size_t n = strlen(roots) + 1; char got[16]; WSADATA w; WSAStartup(MAKEWORD(2, 2), &w);
+        if (strcmp(v[5], "-")) { FILE *f = fopen(v[5], "rb"); if (!f) return 2; n = fread(pem, 1, sizeof pem - 1, f) + 1; fclose(f); roots = pem; }
+        s_days = atol(v[6]);
+        static const char *const say[] = { "none", "ok", "more", "offline", "clock", "stranger", "busy", "odd", "broken" };
+        Answer a = update_ask(v[2], v[3], v[4], roots, n, got); printf("%s %s\n", say[a], got); return 0;
+    }
     if (c > 3 && !strcmp(v[1], "ui")) {
         s_clock = 5000000 + atoi(v[3]); scene(v[2]);
         puts("#top"); uint64_t t = s_clock; ui_top(t - 1700, 0); puts("#again"); ui_top(t, 0); puts("#bottom"); ui_bottom(t); return 0;
@@ -194,5 +209,7 @@ int main(int c, char **v)
     WSADATA w; WSAStartup(MAKEWORD(2, 2), &w);
     snprintf(s_dir, sizeof s_dir, "%s", v[2]); snprintf(s_root, sizeof s_root, "%s/sd", v[2]);
     _beginthreadex(NULL, 0, presses, NULL, 0, NULL);
+    if (flag("newer")) { g.update = ANS_OK; g.newer = true; strcpy(g.newest, "9.9.9"); }
+    if (flag("bad-clock")) g.update = ANS_CLOCK;
     server_run(); return 0;
 }

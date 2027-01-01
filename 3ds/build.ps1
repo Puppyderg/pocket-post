@@ -28,8 +28,14 @@ try {
 
 $arch = '-march=armv6k', '-mtune=mpcore', '-mfloat-abi=hard', '-mtp=soft'
 $gcc = "$Dkp\devkitARM\bin\arm-none-eabi-gcc.exe"; $objs = @()
-foreach ($c in 'main', 'server', 'ui', 'sha256', 'pake') {
-    Invoke-Tool $gcc ($arch + @('-g', '-O2', '-Wall', '-Wextra', '-ffunction-sections', '-D__3DS__', "-I$Dkp\libctru\include", '-c', "$here\source\$c.c", '-o', "$out\$c.o")); $objs += "$out\$c.o"
+$tls = '-DMBEDTLS_CONFIG_FILE=<config.h>', "-I$here\mbedtls", "-I$here\mbedtls\include"       # Mbed TLS, for the update check
+foreach ($c in Get-Content "$here\mbedtls\files.txt") {
+    $o = Get-Item "$out\tls_$c.o" -ErrorAction SilentlyContinue      # slow, so only when something changed
+    if ($o -and $o.Length -and $o.LastWriteTime -gt (Get-Item "$here\mbedtls\config.h").LastWriteTime -and $o.LastWriteTime -gt (Get-Item "$here\build.ps1").LastWriteTime) { $objs += $o.FullName; continue }
+    Invoke-Tool $gcc ($arch + $tls + @('-O2', '-ffunction-sections', '-fdata-sections', '-D__3DS__', '-c', "$here\mbedtls\library\$c.c", '-o', "$out\tls_$c.o")); $objs += "$out\tls_$c.o"
+}
+foreach ($c in 'main', 'server', 'ui', 'sha256', 'pake', 'updates') {
+    Invoke-Tool $gcc ($arch + $tls + @('-g', '-O2', '-Wall', '-Wextra', '-ffunction-sections', '-D__3DS__', "-I$Dkp\libctru\include", '-c', "$here\source\$c.c", '-o', "$out\$c.o")); $objs += "$out\$c.o"
 }
 foreach ($n in 'mascot', 'scene') { Invoke-Tool $gcc ($arch + @('-c', "$out\sprites\$n.s", '-o', "$out\$n.o")); $objs += "$out\$n.o" }
 Invoke-Tool 'magick' @("$here\..\art\banner.png", '-depth', '8', "rgba:$out\banner.rgba")

@@ -28,7 +28,7 @@ import zlib
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-VERSION = "0.6.1"
+VERSION = "0.7.0"
 PORT = int(os.environ.get("POCKETPOST_PORT", 4950))
 CONFIG = Path(os.environ.get("POCKETPOST_CONFIG", Path.home() / ".pocketpost.json"))
 DOWNLOADS = Path(os.environ.get("POCKETPOST_DOWNLOADS", Path(__file__).resolve().parent.parent / "from 3DS"))
@@ -969,7 +969,20 @@ def pair_3ds(code, address=None):
 def status():
     r = call("GET", "/status")
     bat = "unknown" if r["battery"] < 0 else f"{r['battery']}%"
-    return f"Battery {bat}{', charging' if r['charging'] else ''}. SD card: {human(r['free'])} free of {human(r['total'])}. Pocket Post {r['version']}."
+    return f"Battery {bat}{', charging' if r['charging'] else ''}. SD card: {human(r['free'])} free of {human(r['total'])}. Pocket Post {r['version']}." + update_note(r)
+
+
+def update_note(r):
+    """What the 3DS found when it asked GitHub for the newest version."""
+    a = r.get("update_check")
+    if a == "ok":
+        return f" Version {r['newest']} is out on GitHub." if r["newer"] else f" It's up to date (GitHub's newest is {r['newest']})."
+    return {"clock": " It couldn't check for updates because the 3DS's date and time look wrong.",
+            "stranger": " It didn't trust the answer to its update check, because it didn't come from GitHub.",
+            "offline": " It couldn't reach GitHub to check for updates.",
+            "busy": " GitHub asked it to check for updates later.",
+            "odd": " GitHub's answer to the update check made no sense to it.",
+            "broken": " Its update check couldn't start."}.get(a, "")
 
 
 @tool("List a folder on the SD card.", {"path": S("Folder on the SD card. / is the top.")})

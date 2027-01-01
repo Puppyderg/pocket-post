@@ -2,6 +2,12 @@
 
 Newest first. Every version so far is a beta, tested on one New 3DS.
 
+## 0.7.0 (not released yet)
+
+- **Pocket Post checks for a new version when it opens.** If there is one, the red panda says so and a gold note stays on the bottom screen. It only looks: nothing is downloaded or installed.
+- **The answer has to come from GitHub.** The connection is encrypted and GitHub's certificate is checked, so a wrong or fake server is ignored. GitHub sees your internet address, as any site does, and that it's Pocket Post asking. Nothing about your 3DS is sent.
+- Asking Claude for the 3DS's status also says whether it's up to date, or why the check failed.
+
 ## 0.6.1 (not released yet)
 
 - The storage report also shows how full the 3DS's own memory is. It only looks, and never changes anything there.

@@ -4,8 +4,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
-#define APP_VERSION "0.6.1"
+#define APP_VERSION "0.7.0"
 #ifndef APP_PORT
 #define APP_PORT 4950
 #endif
@@ -27,6 +28,9 @@ typedef enum { SEEN_OFF, SEEN_ON, SEEN_OTHER } Seen;         // is our screen pl
 typedef enum { ASK_NONE, ASK_WAITING, ASK_YES, ASK_NO } AskState;
 
 typedef enum { HELD_NO, HELD_PAUSED, HELD_LOST } Held;       // a transfer that stopped partway and can carry on. LOST: the PC went away
+
+// What came of asking GitHub for the newest version. CLOCK: this 3DS's date doesn't fit GitHub's certificate. STRANGER: it wasn't GitHub
+typedef enum { ANS_NONE, ANS_OK, ANS_MORE, ANS_OFFLINE, ANS_CLOCK, ANS_STRANGER, ANS_BUSY, ANS_ODD, ANS_BROKEN } Answer;
 
 typedef struct { uint64_t id; char name[60]; Seen seen; } Game;
 
@@ -56,6 +60,9 @@ typedef struct {
     char message[161];          // a note from the PC, until A is pressed
     uint64_t message_at;
 
+    Answer update; uint64_t update_at;      // the check for a newer version
+    char newest[16]; bool newer;
+
     bool want_new_code, want_forget;
     uint64_t opened;            // when the start animation began, 0 = over or skipped
     bool more;                  // L is held, so the bottom line shows what it adds
@@ -76,6 +83,7 @@ void pl_lock(void);
 void pl_unlock(void);
 uint64_t pl_ms(void);
 void pl_sleep(int ms);
+time_t pl_time(time_t *out);                 // the date, for checking certificates
 void *pl_task(void (*run)(void *), void *arg);   // a helper thread; NULL if there is none to be had
 void pl_task_wait(void *task);
 bool pl_random(void *out, size_t n);
@@ -123,6 +131,13 @@ bool path_ok(const char *p);
 bool path_protected(const char *p);
 bool title_allowed(uint64_t id);
 const char *cia_check(const uint8_t *d, size_t n, uint64_t total, uint64_t *id);
+
+// ---- updates.c ----
+void updates_run(void *);                   // asks once, then ends
+Answer update_ask(const char *name, const char *address, const char *port, const char *roots, size_t roots_n, char version[16]);
+const char *update_roots(void);             // who is allowed to vouch for GitHub
+bool version_read(const char *s, int v[3]);
+int version_order(const int a[3], const int b[3]);
 
 // ---- sha256.c ----
 void hmac_sha256(const uint8_t *key, size_t kn, const uint8_t *msg, size_t n, uint8_t out[32]);

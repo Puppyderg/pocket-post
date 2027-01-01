@@ -20,6 +20,7 @@ static LightLock s_lock;
 void pl_lock(void) { LightLock_Lock(&s_lock); }
 void pl_unlock(void) { LightLock_Unlock(&s_lock); }
 uint64_t pl_ms(void) { return osGetTime(); }
+time_t pl_time(time_t *t) { return time(t); }
 void pl_sleep(int ms) { svcSleepThread(ms * 1000000LL); }
 void *pl_task(void (*run)(void *), void *arg) { return threadCreate(run, arg, 16 * 1024, 0x2F, -2, false); }
 void pl_task_wait(void *t) { threadJoin(t, U64_MAX); threadFree(t); }
@@ -358,7 +359,7 @@ static void keys(void)
 
 int main(void)
 {
-    Result r; u32 *soc = memalign(0x1000, 0x100000); Thread net = NULL;
+    Result r; u32 *soc = memalign(0x1000, 0x100000); Thread net = NULL, upd = NULL;
     LightLock_Init(&s_lock);
     osSetSpeedupEnable(true);
     gfxInitDefault();
@@ -380,6 +381,8 @@ int main(void)
 
     if (net && pl_title_installed(UPDATER_ID)) { pl_uninstall(UPDATER_ID); remove("sdmc:" APP_DIR "/update.cia"); }     // we are back, so its job is done
 
+    if (net) upd = threadCreate(updates_run, NULL, 64 * 1024, prio + 2, -2, false);      // below the screens, so it never makes them stutter
+
     bool held = false;
     g.opened = pl_ms();
     while (net && aptMainLoop() && !g.quit && !g.launch) {
@@ -395,6 +398,7 @@ int main(void)
         C3D_FrameEnd(0);
     }
     g.quit = true;
+    if (upd) { threadJoin(upd, U64_MAX); threadFree(upd); }
     if (net) { threadJoin(net, U64_MAX); threadFree(net); }
     aptSetSleepAllowed(true); aptSetHomeAllowed(true);
     if (g.launch) aptSetChainloader(g.launch, MEDIATYPE_SD);
