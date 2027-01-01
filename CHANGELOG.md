@@ -2,6 +2,10 @@
 
 Newest first. Every version so far is a beta, tested on one New 3DS.
 
+## 0.7.1 (not released yet)
+
+- **Closing a homebrew game from the HOME Menu no longer leaves it in memory** when the screen plugin is on for it. The next start could fail with "Couldn't set memblock size". The plugin now closes its network before the game asks the system to close it.
+
 ## 0.7.0 (not released yet)
 
 - **Pocket Post checks for a new version when it opens.** If there is one, the red panda says so and a gold note stays on the bottom screen. It only looks: nothing is downloaded or installed.

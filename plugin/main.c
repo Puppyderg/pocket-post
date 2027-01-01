@@ -22,17 +22,27 @@ static void note(const char *what, Result r)
     if (f) { fprintf(f, "%s %08lX\n", what, (unsigned long)r); fclose(f); }
 }
 
-static volatile bool s_leave, s_gone; static int s_exits, s_others; static u32 s_seen[4][3];
+static volatile bool s_leave, s_gone; static int s_exits, s_others, s_asks; static u32 s_seen[4][3];
 static bool pause_for(int ms) { for (; ms > 0 && !s_leave; ms -= 50) svcSleepThread(50000000LL); return !s_leave; }
 
 // The game's own exit comes here, on one of its threads, so only plain system calls. Once a process really starts exiting its
 // other threads are stopped at once, and an open network then leaves the console stuck on "closing software".
-static void __attribute__((noreturn)) before_exit(void)
+void __attribute__((used)) leave_now(void)
 {
     s_leave = true;
     for (int i = 0; i < 250 && !s_gone; i++) svcSleepThread(20000000LL);
-    svcExitProcess(); __builtin_unreachable();
 }
+static void __attribute__((noreturn)) before_exit(void) { leave_now(); svcExitProcess(); __builtin_unreachable(); }
+
+// Homebrew first asks the system to close it, and the system may then end it on the spot, before it gets to its own exit. With the
+// network still open such a game stays in memory, and the next start of it fails. So its "svc 0x32; bx lr", which sends every
+// request, leads here, and we leave before that one goes out. Everything else goes straight through.
+#define CLOSE_ME 0x00270044                                             // APT:CloseApplication
+void before_ask(void);
+__asm__(".text\n.arm\n.balign 4\n"
+    "before_ask:\n mrc p15, 0, r1, c13, c0, 3\n ldr r1, [r1, #0x80]\n ldr r2, =0x00270044\n cmp r1, r2\n beq 2f\n"
+    "1: svc 0x32\n bx lr\n"
+    "2: push {r0, lr}\n bl leave_now\n pop {r0, lr}\n b 1b\n .ltorg\n");
 
 // "svc 3; bx lr" in the game's code becomes a jump to before_exit. A lone "svc 3" only has room for a short jump, so it goes to
 // the first of those. Neither ever returns, so nothing after them matters.
@@ -49,6 +59,10 @@ static void find_exits(void)
             s_others++;
             if (first && (c[0] >> 28 == 14 || c[1] >> 28 == 14)) c[0] = (c[0] & 0xF0000000) | 0x0A000000 | ((u32)(first - c - 2) & 0x00FFFFFF);     // a conditional one only among code
         }
+    bool asks = false;
+    for (c = (u32 *)0x00100000; c < end && !asks; c++) asks = *c == CLOSE_ME;
+    for (c = (u32 *)0x00100000; c < end && asks && first; c++)
+        if (c[0] == 0xEF000032 && c[1] == 0xE12FFF1E) { c[0] = 0xE51FF004; c[1] = (u32)before_ask; s_asks++; }
     __asm__ volatile("svc 0x92\n svc 0x94" ::: "r0", "r1", "r2", "r3", "r12", "lr", "memory", "cc");     // Luma's: flush data, forget old instructions
 }
 
@@ -302,7 +316,7 @@ static void run(void *x)
     if (pause_for(3000)) {                              // let the game get going first
         if (R_SUCCEEDED(r = srvInit()) && R_SUCCEEDED(r = fsInit())) sd = R_SUCCEEDED(r = archiveMountSdmc());
         if (sd) {
-            note("--- exits found", s_exits); note("other exits", s_others);
+            note("--- exits found", s_exits); note("other exits", s_others); note("closing requests", s_asks);
             for (int i = 0; i < s_others && i < 4; i++) { note("  at", s_seen[i][0]); note("  is", s_seen[i][1]); note("  then", s_seen[i][2]); }
             on = s_exits && pp_start("A game with the Pocket Post plugin");
             note(on ? pp_soc_failed ? "running, network not opened" : "running" : "not running", r);
